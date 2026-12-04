@@ -182,24 +182,24 @@ export const BookingIdFirestoreSearchBar: React.FC<
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="space-y-0.5">
           <div className="flex items-center gap-2">
-            <span className="inline-flex items-center justify-center w-7 h-7 rounded-xl bg-[#E0F2FE] border border-[#BAE6FD] text-[#0284C7] dark:text-[#38BDF8]">
+            <span className="inline-flex items-center justify-center w-7 h-7 rounded-xl bg-[#E2E6EE] border border-[#C4CBD6] text-[#1E232A] dark:text-slate-200">
               <Database className="w-3.5 h-3.5 stroke-[2.5]" />
             </span>
-            <h2 className="text-sm sm:text-base font-extrabold text-[#0F172A] dark:text-white font-display">
+            <h2 className="text-sm sm:text-base font-extrabold text-[#14171C] dark:text-white font-display">
               Instant Supabase Booking ID Search & Verification (SICXXXX)
             </h2>
-            <span className="px-2.5 py-0.5 text-[10px] font-mono font-extrabold rounded-full bg-[#F0F9FF] text-[#0284C7] border border-[#BAE6FD] inline-flex items-center gap-1">
-              <span className="w-1.5 h-1.5 rounded-full bg-[#0EA5E9] animate-pulse" />
+            <span className="px-2.5 py-0.5 text-[10px] font-mono font-extrabold rounded-full bg-[#F1F3F7] text-[#1E232A] border border-[#C4CBD6] inline-flex items-center gap-1">
+              <span className="w-1.5 h-1.5 rounded-full bg-[#272D37] animate-pulse" />
               LIVE SUPABASE SYNC
             </span>
           </div>
-          <p className="text-xs font-bold text-[#64748B] dark:text-slate-400">
+          <p className="text-xs font-bold text-[#525B68] dark:text-slate-400">
             Type or paste any Customer App / Website Booking ID (e.g.,{' '}
-            <span className="font-mono font-extrabold text-[#0284C7] dark:text-[#38BDF8]">
+            <span className="font-mono font-extrabold text-[#1E232A] dark:text-slate-200">
               SIC2604
             </span>
             ,{' '}
-            <span className="font-mono font-extrabold text-[#0284C7] dark:text-[#38BDF8]">
+            <span className="font-mono font-extrabold text-[#1E232A] dark:text-slate-200">
               SIC5442
             </span>
             ) or Customer Phone to query Supabase directly and view full trip, route, phone, toll/state tax & chauffeur status
@@ -211,13 +211,13 @@ export const BookingIdFirestoreSearchBar: React.FC<
           className="flex flex-wrap sm:flex-nowrap items-center gap-2 w-full lg:w-auto"
         >
           <div className="relative flex-1 sm:w-72">
-            <Search className="w-4 h-4 text-[#0EA5E9] absolute left-3 top-1/2 -translate-y-1/2" />
+            <Search className="w-4 h-4 text-[#272D37] absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={bookingIdQuery}
               onChange={(e) => setBookingIdQuery(e.target.value.toUpperCase())}
               placeholder="Enter Booking ID (SIC2604) or Phone..."
-              className="w-full pl-9 pr-8 py-2.5 text-xs font-mono font-extrabold bg-[#F8FAFC] dark:bg-slate-950 border border-[#E2E8F0] dark:border-slate-700 rounded-xl text-[#0F172A] dark:text-white placeholder:font-sans placeholder:font-bold placeholder:text-[#64748B] focus:outline-none focus:border-[#38BDF8] focus:bg-white transition-colors"
+              className="w-full pl-9 pr-8 py-2.5 text-xs font-mono font-extrabold bg-[#F3F4F7] dark:bg-slate-950 border border-[#C8D0DC] dark:border-slate-700 rounded-xl text-[#14171C] dark:text-white placeholder:font-sans placeholder:font-bold placeholder:text-[#525B68] focus:outline-none focus:border-[#475569] focus:bg-white transition-colors"
             />
             {bookingIdQuery && (
               <button
@@ -226,7 +226,7 @@ export const BookingIdFirestoreSearchBar: React.FC<
                   setBookingIdQuery('');
                   setSearchResult(null);
                 }}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#64748B] hover:text-[#0F172A] dark:hover:text-slate-200 cursor-pointer"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#525B68] hover:text-[#14171C] dark:hover:text-slate-200 cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -236,7 +236,7 @@ export const BookingIdFirestoreSearchBar: React.FC<
           <button
             type="submit"
             disabled={searching}
-            className="px-4 py-2.5 text-xs font-extrabold text-white bg-gradient-to-r from-[#0EA5E9] to-[#38BDF8] hover:from-[#0284C7] hover:to-[#0EA5E9] disabled:opacity-50 rounded-xl inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shadow-[0_4px_12px_-2px_rgba(14,165,233,0.4)] transition-all"
+            className="px-4 py-2.5 text-xs font-extrabold text-white bg-gradient-to-r from-[#181C22] via-[#272D37] to-[#363E4B] hover:from-[#101318] hover:to-[#272D37] disabled:opacity-50 rounded-xl inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shadow-[0_4px_12px_-2px_rgba(24,28,34,0.4)] transition-all"
           >
             {searching ? (
               <RefreshCw className="w-3.5 h-3.5 animate-spin stroke-[2.5]" />
@@ -249,9 +249,9 @@ export const BookingIdFirestoreSearchBar: React.FC<
           <button
             type="button"
             onClick={onOpenSyncCustomerModal}
-            className="px-3.5 py-2.5 text-xs font-extrabold text-[#0284C7] bg-[#F0F9FF] hover:bg-[#E0F2FE] border border-[#BAE6FD] rounded-xl inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
+            className="px-3.5 py-2.5 text-xs font-extrabold text-[#1E232A] bg-[#F1F3F7] hover:bg-[#E2E6EE] border border-[#C4CBD6] rounded-xl inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
           >
-            <ShieldCheck className="w-3.5 h-3.5 text-[#0EA5E9]" />
+            <ShieldCheck className="w-3.5 h-3.5 text-[#272D37]" />
             <span>Sync New SICXXXX Ride</span>
           </button>
         </form>
@@ -259,8 +259,8 @@ export const BookingIdFirestoreSearchBar: React.FC<
 
       {/* Quick Recent Booking ID Chips */}
       {bookings.length > 0 && (
-        <div className="flex items-center gap-1.5 flex-wrap pt-2 border-t border-[#E2E8F0] dark:border-slate-800 text-[11px]">
-          <span className="font-extrabold text-[#64748B] dark:text-slate-400 mr-1">
+        <div className="flex items-center gap-1.5 flex-wrap pt-2 border-t border-[#C8D0DC] dark:border-slate-800 text-[11px]">
+          <span className="font-extrabold text-[#525B68] dark:text-slate-400 mr-1">
             Quick Lookup IDs:
           </span>
           {bookings.slice(0, 8).map((b) => (
@@ -270,8 +270,8 @@ export const BookingIdFirestoreSearchBar: React.FC<
               onClick={() => handleExecuteFirestoreSearch(b.bookingId)}
               className={`px-3 py-1 rounded-full font-mono font-extrabold transition-all cursor-pointer border ${
                 activeBooking?.bookingId === b.bookingId
-                  ? 'bg-gradient-to-r from-[#0EA5E9] to-[#38BDF8] text-white border-[#0EA5E9] shadow-2xs'
-                  : 'bg-[#F8FAFC] dark:bg-slate-800/80 text-[#0F172A] dark:text-slate-200 border-[#E2E8F0] dark:border-slate-700 hover:border-[#38BDF8] hover:bg-[#F0F9FF]'
+                  ? 'bg-gradient-to-r from-[#181C22] via-[#272D37] to-[#363E4B] text-white border-[#181C22] shadow-2xs'
+                  : 'bg-[#F3F4F7] dark:bg-slate-800/80 text-[#14171C] dark:text-slate-200 border-[#C8D0DC] dark:border-slate-700 hover:border-[#475569] hover:bg-[#E2E6EE]'
               }`}
             >
               {b.bookingId} · {b.customerName.split(' ')[0]} ({b.status})

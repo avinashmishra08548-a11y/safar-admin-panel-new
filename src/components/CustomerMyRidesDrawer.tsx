@@ -66,25 +66,25 @@ export const CustomerMyRidesDrawer: React.FC<CustomerMyRidesDrawerProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex justify-end">
-      <div className="safar-drawer-content bg-white dark:bg-slate-900 border-l border-[#E2E8F0] dark:border-slate-800 max-w-lg w-full h-full flex flex-col justify-between shadow-2xl overflow-y-auto">
+      <div className="safar-drawer-content bg-white dark:bg-slate-900 border-l border-[#C8D0DC] dark:border-slate-800 max-w-lg w-full h-full flex flex-col justify-between shadow-2xl overflow-y-auto">
         <div className="p-6 space-y-5">
           {/* Header */}
-          <div className="flex items-center justify-between pb-4 border-b border-[#E2E8F0] dark:border-slate-800">
+          <div className="flex items-center justify-between pb-4 border-b border-[#C8D0DC] dark:border-slate-800">
             <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-xl bg-[#E0F2FE] border border-[#BAE6FD] flex items-center justify-center text-[#0284C7]">
+              <div className="w-8 h-8 rounded-xl bg-[#E2E6EE] border border-[#C4CBD6] flex items-center justify-center text-[#1E232A]">
                 <Smartphone className="w-4 h-4" />
               </div>
               <div>
                 <div className="flex items-center gap-2">
-                  <h2 className="text-base font-extrabold text-[#0F172A] dark:text-slate-100 font-display">
+                  <h2 className="text-base font-extrabold text-[#14171C] dark:text-slate-100 font-display">
                     safarindiacabs.com · Customer &apos;My Rides&apos; Live Mirror
                   </h2>
-                  <span className="px-2.5 py-0.5 text-[10px] font-mono font-extrabold rounded-full bg-[#F0F9FF] text-[#0284C7] border border-[#BAE6FD] inline-flex items-center gap-1">
+                  <span className="px-2.5 py-0.5 text-[10px] font-mono font-extrabold rounded-full bg-[#F1F3F7] text-[#1E232A] border border-[#C4CBD6] inline-flex items-center gap-1">
                     <Database className="w-2.5 h-2.5" />
                     SUPABASE LIVE
                   </span>
                 </div>
-                <p className="text-xs font-medium text-[#64748B] dark:text-slate-400">
+                <p className="text-xs font-medium text-[#525B68] dark:text-slate-400">
                   MakeMyTrip / CabBazaar style Booking Confirmed Summary & Post-Trip GST Invoice Unlock
                 </p>
               </div>
@@ -92,18 +92,18 @@ export const CustomerMyRidesDrawer: React.FC<CustomerMyRidesDrawerProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 text-[#64748B] hover:text-[#0F172A] dark:hover:text-slate-200 rounded-xl hover:bg-[#F0F9FF] transition-colors cursor-pointer"
+              className="p-1.5 text-[#525B68] hover:text-[#14171C] dark:hover:text-slate-200 rounded-xl hover:bg-[#F1F3F7] transition-colors cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
 
           {/* MakeMyTrip / CabBazaar Style Sleek Booking Confirmed Summary Card */}
-          <div className="border border-[#E2E8F0] dark:border-slate-800 rounded-2xl overflow-hidden bg-white dark:bg-slate-950 shadow-sm">
+          <div className="border border-[#C8D0DC] dark:border-slate-800 rounded-2xl overflow-hidden bg-white dark:bg-slate-950 shadow-sm">
             {/* Top Status & Booking ID Ribbon */}
-            <div className="px-5 py-3.5 bg-gradient-to-r from-[#0284C7] via-[#0EA5E9] to-[#38BDF8] text-white flex items-center justify-between gap-3">
+            <div className="px-5 py-3.5 bg-gradient-to-r from-[#181C22] via-[#272D37] to-[#363E4B] text-white flex items-center justify-between gap-3">
               <div>
-                <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#E0F2FE] flex items-center gap-1">
+                <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#E2E6EE] flex items-center gap-1">
                   <ShieldCheck className="w-3.5 h-3.5" />
                   <span>Booking Confirmed Summary</span>
                 </div>
@@ -119,15 +119,15 @@ export const CustomerMyRidesDrawer: React.FC<CustomerMyRidesDrawerProps> = ({
                       : booking.status === 'Driver Allotted' ||
                           booking.status === 'Active' ||
                           booking.status === 'Confirmed'
-                        ? 'bg-white text-[#0284C7]'
+                        ? 'bg-white text-[#181C22]'
                         : booking.status === 'Cancelled'
                           ? 'bg-red-500 text-white'
-                          : 'bg-[#E0F2FE] text-[#0369A1]'
+                          : 'bg-[#E2E6EE] text-[#181C22]'
                   }`}
                 >
                   {booking.status}
                 </span>
-                <div className="text-[11px] text-[#E0F2FE] font-mono mt-1">
+                <div className="text-[11px] text-[#E2E6EE] font-mono mt-1">
                   {booking.tripType}
                 </div>
               </div>
