@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import {
   Booking,
   GatewayConfig,
@@ -20,6 +20,16 @@ import {
   WHATSAPP_CLOUD_CONFIG,
   RAZORPAY_DEFAULT_CONFIG,
 } from '../types/safar';
+import {
+  SAFAR_6_WHATSAPP_TEMPLATE_SPECS,
+  WhatsAppTemplateSyncItem,
+  invokeCreateWhatsAppTemplates,
+  RideSearchLead,
+  fetchRideSearchesFromSupabase,
+  invokeSendAbandonedSearchOffer,
+  invokeAbandonedSearchesCronBatch,
+} from '../lib/bookingSyncService';
+import { supabase } from '../lib/supabase';
 import firebaseConfig from '../../firebase-applet-config.json';
 import {
   Search,
@@ -39,6 +49,11 @@ import {
   Package,
   MapPin,
   Building2,
+  RefreshCw,
+  Send,
+  Clock,
+  Terminal,
+  Sparkles,
 } from 'lucide-react';
 
 /* ============================================================================
@@ -335,7 +350,380 @@ export const CustomersDirectoryModule: React.FC<CustomersDirectoryProps> = ({
 };
 
 /* ============================================================================
- * 2. GATEWAYS & APIS TAB
+ * 1B. INCOMPLETE SEARCHES (LEADS) — ABANDONED RIDE SEARCHES RECOVERY TAB
+ * ========================================================================== */
+interface AbandonedRideSearchesProps {
+  onShowToast: (msg: string) => void;
+}
+
+export const AbandonedRideSearchesModule: React.FC<
+  AbandonedRideSearchesProps
+> = ({ onShowToast }) => {
+  const [leads, setLeads] = useState<RideSearchLead[]>([]);
+  const [statusFilter, setStatusFilter] = useState<
+    'SEARCHED' | 'REMINDED' | 'ALL'
+  >('SEARCHED');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [sendingId, setSendingId] = useState<string | null>(null);
+  const [cronRunning, setCronRunning] = useState(false);
+  const [liveJsonLog, setLiveJsonLog] = useState<unknown>(null);
+
+  const loadLeads = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await fetchRideSearchesFromSupabase();
+      setLeads(res.leads);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadLeads();
+
+    const channel = supabase
+      .channel('public:ride_searches_live')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'ride_searches' },
+        () => {
+          void loadLeads();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [loadLeads]);
+
+  const [recentlyRemindedIds, setRecentlyRemindedIds] = useState<string[]>([]);
+
+  const filteredLeads = useMemo(() => {
+    return leads.filter((lead) => {
+      if (
+        statusFilter !== 'ALL' &&
+        lead.status !== statusFilter &&
+        !(statusFilter === 'SEARCHED' && recentlyRemindedIds.includes(lead.id))
+      ) {
+        return false;
+      }
+      const q = searchQuery.trim().toLowerCase();
+      if (!q) return true;
+      return (
+        lead.customer_name.toLowerCase().includes(q) ||
+        lead.customer_phone.toLowerCase().includes(q) ||
+        lead.pickup.toLowerCase().includes(q) ||
+        lead.drop.toLowerCase().includes(q)
+      );
+    });
+  }, [leads, searchQuery, statusFilter, recentlyRemindedIds]);
+
+  const handleSendOffer = async (lead: RideSearchLead) => {
+    setSendingId(lead.id);
+    try {
+      const res = await invokeSendAbandonedSearchOffer(lead);
+      setLiveJsonLog(res.response);
+      setRecentlyRemindedIds((prev) =>
+        prev.includes(lead.id) ? prev : [...prev, lead.id]
+      );
+      setLeads((prev) =>
+        prev.map((item) =>
+          item.id === lead.id
+            ? {
+                ...item,
+                status: 'REMINDED',
+                last_reminded_at: new Date().toISOString(),
+              }
+            : item
+        )
+      );
+      onShowToast(
+        `WhatsApp offer sent to ${lead.customer_name} (${lead.customer_phone}) via whatsapp-service (ABANDONED_REMINDER) & status updated to REMINDED.`
+      );
+    } finally {
+      setSendingId(null);
+    }
+  };
+
+  const handleRunCronBatch = async () => {
+    setCronRunning(true);
+    try {
+      const res = await invokeAbandonedSearchesCronBatch();
+      setLiveJsonLog(res.response);
+      await loadLeads();
+      onShowToast(
+        `Cron send-abandoned-reminders executed: processed ${res.processed_count} leads older than 15 minutes.`
+      );
+    } finally {
+      setCronRunning(false);
+    }
+  };
+
+  const formatSearchAge = (iso: string): string => {
+    const diffMs = Date.now() - new Date(iso).getTime();
+    const mins = Math.max(1, Math.round(diffMs / 60000));
+    if (mins < 60) return `${mins}m ago`;
+    const hrs = Math.floor(mins / 60);
+    return `${hrs}h ${mins % 60}m ago`;
+  };
+
+  return (
+    <section className="space-y-5">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-white dark:bg-slate-900 border-2 border-slate-200 dark:border-slate-800 rounded-2xl p-5">
+        <div>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-xl font-extrabold text-slate-900 dark:text-slate-100 font-display">
+              Leads / Incomplete Searches · Abandoned Ride Search Recovery
+            </h1>
+            <span className="px-2.5 py-0.5 rounded-md text-[11px] font-mono font-extrabold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
+              public.ride_searches
+            </span>
+          </div>
+          <p className="text-xs font-bold text-slate-600 dark:text-slate-400 mt-1">
+            Displays rows from <code>ride_searches</code> where{' '}
+            <code>status = &apos;SEARCHED&apos;</code>. Sends Meta WhatsApp template{' '}
+            <code>abandoned_search_reminder</code> (<code>en</code>) with{' '}
+            <code>{'{{1}}'} customer_name</code>, <code>{'{{2}}'} pickup</code>,{' '}
+            <code>{'{{3}}'} drop</code>, <code>{'{{4}}'} estimated_fare</code> and updates{' '}
+            <code>status = &apos;REMINDED&apos;</code>.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => void loadLeads()}
+            className="px-3.5 py-2 text-xs font-extrabold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>Refresh Leads</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleRunCronBatch()}
+            disabled={cronRunning}
+            className="px-4 py-2 text-xs font-extrabold text-slate-950 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 rounded-xl inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+          >
+            <Clock className={`w-3.5 h-3.5 ${cronRunning ? 'animate-spin' : ''}`} />
+            <span>
+              {cronRunning
+                ? 'Running 15m+ Cron...'
+                : "Run 15m+ Auto-Reminder Cron (whatsapp-service: ABANDONED_REMINDER)"}
+            </span>
+          </button>
+        </div>
+      </div>
+
+      {/* Filter & Search Bar */}
+      <div className="bg-white dark:bg-slate-900 border-2 border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
+        <div className="relative flex-1">
+          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Filter leads by Customer Name, Phone, Pickup City, or Drop City..."
+            className="w-full pl-9 pr-3 py-2 text-xs font-bold bg-slate-50 dark:bg-slate-950 border-2 border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-slate-100 focus:outline-none focus:border-amber-500"
+          />
+        </div>
+
+        <div className="flex items-center gap-1.5 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl">
+          {(
+            [
+              { id: 'SEARCHED', label: "status = 'SEARCHED'" },
+              { id: 'REMINDED', label: "status = 'REMINDED'" },
+              { id: 'ALL', label: 'All Searches' },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setStatusFilter(tab.id)}
+              className={`px-3 py-1.5 text-xs font-extrabold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+                statusFilter === tab.id
+                  ? 'bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Leads Table */}
+      <div className="bg-white dark:bg-slate-900 border-2 border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-xs">
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs">
+            <thead>
+              <tr className="bg-slate-100 dark:bg-slate-950 border-b-2 border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200">
+                <th className="py-3.5 px-4 text-left font-extrabold uppercase tracking-wider">
+                  Customer ({'{{1}}'}) & Phone
+                </th>
+                <th className="py-3.5 px-4 text-left font-extrabold uppercase tracking-wider">
+                  Searched Route ({'{{2}}'} Pickup → {'{{3}}'} Drop)
+                </th>
+                <th className="py-3.5 px-4 text-left font-extrabold uppercase tracking-wider">
+                  Vehicle & Trip Info
+                </th>
+                <th className="py-3.5 px-4 text-right font-extrabold uppercase tracking-wider">
+                  Estimated Fare ({'{{4}}'})
+                </th>
+                <th className="py-3.5 px-4 text-left font-extrabold uppercase tracking-wider">
+                  Search Time & Status
+                </th>
+                <th className="py-3.5 px-4 text-right font-extrabold uppercase tracking-wider">
+                  WhatsApp Lead Recovery
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+              {filteredLeads.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={6}
+                    className="py-8 px-4 text-center text-slate-500 dark:text-slate-400 font-bold"
+                  >
+                    No ride searches found for status filter &ldquo;{statusFilter}&rdquo;.
+                  </td>
+                </tr>
+              ) : (
+                filteredLeads.map((lead) => {
+                  const isSending = sendingId === lead.id;
+                  return (
+                    <tr
+                      key={lead.id}
+                      className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors"
+                    >
+                      <td className="py-3.5 px-4 align-top">
+                        <div className="font-extrabold text-slate-900 dark:text-white text-sm">
+                          {lead.customer_name}
+                        </div>
+                        <div className="font-mono font-bold text-slate-700 dark:text-amber-400 mt-0.5">
+                          +91 {lead.customer_phone}
+                        </div>
+                        <div className="font-mono text-[11px] text-slate-400 mt-0.5">
+                          ID: {lead.id}
+                        </div>
+                      </td>
+
+                      <td className="py-3.5 px-4 align-top">
+                        <div className="font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5 text-sm">
+                          <MapPin className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                          <span>
+                            {lead.pickup} → {lead.drop}
+                          </span>
+                        </div>
+                        <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                          Template Params: {'{{2}}'}={lead.pickup} · {'{{3}}'}=
+                          {lead.drop}
+                        </div>
+                      </td>
+
+                      <td className="py-3.5 px-4 align-top">
+                        <div className="font-extrabold text-amber-700 dark:text-amber-400">
+                          {lead.vehicle_type || 'Sedan (Dzire/Etios)'}
+                        </div>
+                        <div className="font-bold text-slate-600 dark:text-slate-400 mt-0.5">
+                          {lead.trip_type || 'Outstation'}
+                        </div>
+                        {lead.pickup_datetime && (
+                          <div className="font-mono text-[11px] text-slate-500 mt-0.5">
+                            Pickup: {lead.pickup_datetime}
+                          </div>
+                        )}
+                      </td>
+
+                      <td className="py-3.5 px-4 align-top text-right font-mono tabular-nums">
+                        <div className="font-extrabold text-slate-900 dark:text-white text-base">
+                          {formatINR(lead.estimated_fare)}
+                        </div>
+                        <div className="text-[11px] text-emerald-700 dark:text-emerald-400 font-bold">
+                          Param {'{{4}}'}: {lead.estimated_fare}
+                        </div>
+                      </td>
+
+                      <td className="py-3.5 px-4 align-top">
+                        <span
+                          className={`inline-block px-2.5 py-1 rounded-lg font-mono font-extrabold text-[11px] ${
+                            lead.status === 'REMINDED'
+                              ? 'bg-emerald-100 text-emerald-900 dark:bg-emerald-950/70 dark:text-emerald-300'
+                              : 'bg-amber-100 text-amber-900 dark:bg-amber-950/70 dark:text-amber-300'
+                          }`}
+                        >
+                          {lead.status}
+                        </span>
+                        <div className="font-mono font-bold text-slate-500 dark:text-slate-400 mt-1">
+                          Searched: {formatSearchAge(lead.created_at)}
+                        </div>
+                      </td>
+
+                      <td className="py-3.5 px-4 align-top text-right">
+                        <div className="flex flex-wrap items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => void handleSendOffer(lead)}
+                            disabled={isSending}
+                            className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl font-extrabold inline-flex items-center gap-1.5 cursor-pointer shadow-xs whitespace-nowrap"
+                          >
+                            <Send className="w-3.5 h-3.5" />
+                            <span>
+                              {isSending
+                                ? 'Sending Offer...'
+                                : 'Send WhatsApp Offer'}
+                            </span>
+                          </button>
+
+                          <a
+                            href={`tel:+91${lead.customer_phone}`}
+                            className="px-2.5 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-800 dark:text-slate-200 rounded-xl font-bold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Phone className="w-3.5 h-3.5" />
+                            <span>Call</span>
+                          </a>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Live Edge Function JSON Response Viewer */}
+      {Boolean(liveJsonLog) && (
+        <div className="bg-slate-950 text-slate-100 border-2 border-slate-800 rounded-2xl p-4 space-y-2">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2 text-xs font-mono font-extrabold text-emerald-400">
+              <Terminal className="w-4 h-4" />
+              <span>
+                Live Edge Function Response (`whatsapp-service` · action: ABANDONED_REMINDER · template: abandoned_search_reminder)
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setLiveJsonLog(null)}
+              className="text-xs font-bold text-slate-400 hover:text-white cursor-pointer"
+            >
+              Clear JSON
+            </button>
+          </div>
+          <pre className="text-[11px] font-mono text-emerald-300 overflow-x-auto max-h-64 p-3 bg-slate-900 rounded-xl">
+            {JSON.stringify(liveJsonLog, null, 2)}
+          </pre>
+        </div>
+      )}
+    </section>
+  );
+};
+
+/* ============================================================================
+ * 2. GATEWAYS & APIS TAB (+ WHATSAPP API SETTINGS & 6 TEMPLATES ONE-CLICK SYNC)
  * ========================================================================== */
 interface GatewaysAndApisProps {
   onShowToast: (msg: string) => void;
@@ -346,10 +734,32 @@ export const GatewaysAndApisModule: React.FC<GatewaysAndApisProps> = ({
 }) => {
   const [config, setConfig] = useState<GatewayConfig>(() => {
     const saved = localStorage.getItem('safar_gateway_config');
-    return saved
-      ? { ...DEFAULT_GATEWAY_CONFIG, ...JSON.parse(saved) }
-      : DEFAULT_GATEWAY_CONFIG;
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved);
+        const merged: GatewayConfig = {
+          ...DEFAULT_GATEWAY_CONFIG,
+          ...parsed,
+        };
+        if (
+          !merged.whatsappBusinessPhone ||
+          merged.whatsappBusinessPhone.includes('7710080992')
+        ) {
+          merged.whatsappBusinessPhone = '+91 9570571516';
+        }
+        return merged;
+      } catch {
+        return DEFAULT_GATEWAY_CONFIG;
+      }
+    }
+    return DEFAULT_GATEWAY_CONFIG;
   });
+
+  const [syncingTemplates, setSyncingTemplates] = useState(false);
+  const [templateResults, setTemplateResults] = useState<
+    WhatsAppTemplateSyncItem[]
+  >([]);
+  const [templateRawJson, setTemplateRawJson] = useState<unknown>(null);
 
   const handleSaveGateways = (e: React.FormEvent) => {
     e.preventDefault();
@@ -359,15 +769,29 @@ export const GatewaysAndApisModule: React.FC<GatewaysAndApisProps> = ({
     );
   };
 
+  const handleCreateSyncAll6Templates = async () => {
+    setSyncingTemplates(true);
+    try {
+      const response = await invokeCreateWhatsAppTemplates();
+      setTemplateResults(response.templates);
+      setTemplateRawJson(response);
+      onShowToast(
+        `Synced all 6 Meta WhatsApp templates via Edge Function ${response.invoked_function}.`
+      );
+    } finally {
+      setSyncingTemplates(false);
+    }
+  };
+
   return (
     <section className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-xl font-extrabold text-slate-900 dark:text-slate-100 font-display">
-            Ola Maps, Razorpay Gateway & Meta WhatsApp Cloud APIs
+            WhatsApp API Settings, Meta Templates & Payment Gateways
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Live Production Credentials for {OFFICIAL_COMPANY_NAME} ({OFFICIAL_ADMIN_PORTAL_URL})
+            One-Click Meta WhatsApp Template Setup (`whatsapp-service` · action: CREATE_TEMPLATES), Ola Maps & Razorpay for {OFFICIAL_COMPANY_NAME}
           </p>
         </div>
 
@@ -379,6 +803,146 @@ export const GatewaysAndApisModule: React.FC<GatewaysAndApisProps> = ({
           <Save className="w-3.5 h-3.5" />
           <span>Save All API Configurations</span>
         </button>
+      </div>
+
+      {/* FEATURE 1: WHATSAPP API SETTINGS & ONE-CLICK 6 TEMPLATES SETUP */}
+      <div className="bg-white dark:bg-slate-900 border-2 border-emerald-500/60 dark:border-emerald-500/50 rounded-2xl p-5 space-y-4 shadow-xs">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="px-2.5 py-0.5 rounded-md text-[11px] font-mono font-extrabold bg-emerald-600 text-white">
+                WhatsApp API Settings
+              </span>
+              <h2 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white font-display">
+                One-Click Meta WhatsApp Template Setup (`whatsapp-service` · action: CREATE_TEMPLATES)
+              </h2>
+            </div>
+            <p className="text-xs font-bold text-slate-600 dark:text-slate-400">
+              Invokes Supabase Edge Function <code>whatsapp-service</code> with{' '}
+              <code>{`{ action: 'CREATE_TEMPLATES' }`}</code> →{' '}
+              <code>POST https://graph.facebook.com/v21.0/${'{WHATSAPP_WABA_ID}'}/message_templates</code>{' '}
+              using your saved Supabase Secrets (<code>WHATSAPP_ACCESS_TOKEN</code>,{' '}
+              <code>WHATSAPP_PHONE_NUMBER_ID</code>, <code>WHATSAPP_WABA_ID</code>,{' '}
+              <code>WHATSAPP_GRAPH_VERSION</code>).
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => void handleCreateSyncAll6Templates()}
+            disabled={syncingTemplates}
+            className="px-5 py-3 text-xs sm:text-sm font-extrabold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 rounded-xl inline-flex items-center gap-2 cursor-pointer shadow-sm whitespace-nowrap shrink-0"
+          >
+            <Sparkles
+              className={`w-4 h-4 ${syncingTemplates ? 'animate-spin' : ''}`}
+            />
+            <span>
+              {syncingTemplates
+                ? 'Creating / Syncing All 6 Templates...'
+                : 'Create / Sync All 6 WhatsApp Templates'}
+            </span>
+          </button>
+        </div>
+
+        {/* Live JSON Status Output for All 6 Templates — Prominently Placed right below Button */}
+        {Boolean(templateRawJson) && (
+          <div className="bg-slate-950 text-slate-100 border-2 border-emerald-500/60 rounded-xl p-4 space-y-2">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-xs font-mono font-extrabold text-emerald-400">
+                <Terminal className="w-4 h-4" />
+                <span>
+                  Live JSON Response (`whatsapp-service` · action: &apos;CREATE_TEMPLATES&apos;)
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await navigator.clipboard.writeText(
+                      JSON.stringify(templateRawJson, null, 2)
+                    );
+                    onShowToast('Copied live template creation JSON status.');
+                  }}
+                  className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[11px] font-mono font-bold text-slate-200 cursor-pointer"
+                >
+                  Copy JSON
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTemplateRawJson(null)}
+                  className="text-xs font-bold text-slate-400 hover:text-white cursor-pointer"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+            <pre className="text-[11px] font-mono text-emerald-300 overflow-x-auto max-h-80 p-3 bg-slate-900 rounded-lg">
+              {JSON.stringify(templateRawJson, null, 2)}
+            </pre>
+          </div>
+        )}
+
+        {/* Grid of the 6 Meta WhatsApp Templates */}
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+          {SAFAR_6_WHATSAPP_TEMPLATE_SPECS.map((tpl, idx) => {
+            const liveResult = templateResults.find(
+              (r) => r.template_name === tpl.name
+            );
+            return (
+              <div
+                key={tpl.name}
+                className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border-2 border-slate-200 dark:border-slate-800 space-y-2 text-xs flex flex-col justify-between"
+              >
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono font-extrabold text-slate-900 dark:text-white">
+                      {idx + 1}. {tpl.name}
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-mono font-extrabold ${
+                        tpl.category === 'AUTHENTICATION'
+                          ? 'bg-purple-100 text-purple-900 dark:bg-purple-950/70 dark:text-purple-300'
+                          : tpl.category === 'MARKETING'
+                            ? 'bg-amber-100 text-amber-900 dark:bg-amber-950/70 dark:text-amber-300'
+                            : 'bg-blue-100 text-blue-900 dark:bg-blue-950/70 dark:text-blue-300'
+                      }`}
+                    >
+                      {tpl.category} ({tpl.language})
+                    </span>
+                  </div>
+                  <p className="text-[11px] font-bold text-slate-600 dark:text-slate-400">
+                    {tpl.samplePreview}
+                  </p>
+                  <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                    Body Params ({tpl.paramsCount}):{' '}
+                    {tpl.paramLabels.map((p, i) => `{{${i + 1}}} ${p}`).join(', ')}
+                  </div>
+                </div>
+
+                <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between font-mono text-[11px]">
+                  <span className="text-slate-500">
+                    Language: {tpl.language}
+                  </span>
+                  {liveResult ? (
+                    <span
+                      className={`px-2 py-0.5 rounded font-extrabold ${
+                        liveResult.ok
+                          ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/80 dark:text-emerald-300'
+                          : 'bg-red-100 text-red-800 dark:bg-red-950/80 dark:text-red-300'
+                      }`}
+                    >
+                      {liveResult.ok ? 'SYNCED' : 'CHECK JSON'} ({liveResult.http_status})
+                    </span>
+                  ) : (
+                    <span className="text-slate-400 font-bold">
+                      Ready to Sync
+                    </span>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
       </div>
 
       {/* Official Company GST & Registered Office Card */}
@@ -406,7 +970,7 @@ export const GatewaysAndApisModule: React.FC<GatewaysAndApisProps> = ({
           <Database className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
           <div className="space-y-1 text-xs">
             <div className="text-sm font-extrabold text-slate-900 dark:text-slate-100">
-              Official Contact & Firebase Cloud Sync
+              Official Contact & Supabase Live Sync
             </div>
             <div>
               <strong>Official Email:</strong> {OFFICIAL_EMAIL}
@@ -415,7 +979,7 @@ export const GatewaysAndApisModule: React.FC<GatewaysAndApisProps> = ({
               <strong>Helpline / WhatsApp:</strong> {OFFICIAL_HELPLINE}
             </div>
             <div className="font-mono text-slate-600 dark:text-slate-400">
-              Firebase Project: <strong>{firebaseConfig.projectId}</strong> ·
+              Supabase Project: <strong>tuexsdplewvxswreuuwh</strong> ·
               Portal: {OFFICIAL_ADMIN_PORTAL_URL}
             </div>
           </div>
@@ -550,7 +1114,7 @@ export const GatewaysAndApisModule: React.FC<GatewaysAndApisProps> = ({
             <div className="flex items-center gap-2">
               <MessageSquare className="w-4 h-4 text-emerald-600" />
               <h2 className="text-sm font-extrabold text-slate-900 dark:text-slate-100 font-display">
-                3. Meta WhatsApp Cloud API
+                3. Meta WhatsApp Cloud API (v21.0)
               </h2>
             </div>
             <span className="px-2 py-0.5 text-[11px] font-extrabold bg-emerald-600 text-white rounded-md">

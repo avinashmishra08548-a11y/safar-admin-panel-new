@@ -1513,7 +1513,7 @@ export const SupportAndComplaintsModule: React.FC<SupportDeskProps> = ({
       ticketId: `TKT-${1001 + tickets.length}`,
       bookingId: bookingId.trim() || 'GENERAL',
       customerName: customerName.trim() || 'Traveller',
-      customerPhone: customerPhone.trim() || '+91 7710080992',
+      customerPhone: customerPhone.trim() || '+91 9570571516',
       category,
       priority,
       status: 'Open',
@@ -1783,9 +1783,9 @@ const DEFAULT_CMS_CONFIG: CmsPortalConfig = {
   whatsappBookingConfirmTemplate:
     'Namaste {{customer_name}}, your SafarIndiaCabs booking {{booking_id}} ({{pickup_city}} to {{drop_city}} on {{pickup_date}}) is CONFIRMED. Total Fare: {{total_fare}}.',
   whatsappDriverAssignedTemplate:
-    'Chauffeur Assigned for {{booking_id}}: {{driver_name}} ({{driver_phone}}), Cab: {{vehicle_number}} ({{vehicle_model}}). Helpline: +91 7710080992.',
+    'Chauffeur Assigned for {{booking_id}}: {{driver_name}} ({{driver_phone}}), Cab: {{vehicle_number}} ({{vehicle_model}}). Helpline: +91 9570571516.',
   smsOtpAndAlertTemplate:
-    'SafarIndiaCabs Alert: Booking {{booking_id}} confirmed for {{pickup_date}}. Chauffeur {{driver_name}} ({{vehicle_number}}) allotted. Call +917710080992.',
+    'SafarIndiaCabs Alert: Booking {{booking_id}} confirmed for {{pickup_date}}. Chauffeur {{driver_name}} ({{vehicle_number}}) allotted. Call +919570571516.',
 };
 
 export const WebsiteAppCmsAndNotificationsModule: React.FC<{
@@ -1794,7 +1794,21 @@ export const WebsiteAppCmsAndNotificationsModule: React.FC<{
   const [cms, setCms] = useState<CmsPortalConfig>(() => {
     try {
       const saved = localStorage.getItem('safar_cms_portal_config');
-      if (saved) return { ...DEFAULT_CMS_CONFIG, ...JSON.parse(saved) };
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        return {
+          ...DEFAULT_CMS_CONFIG,
+          ...parsed,
+          whatsappDriverAssignedTemplate: String(
+            parsed.whatsappDriverAssignedTemplate ||
+              DEFAULT_CMS_CONFIG.whatsappDriverAssignedTemplate
+          ).replace(/7710080992/g, '9570571516'),
+          smsOtpAndAlertTemplate: String(
+            parsed.smsOtpAndAlertTemplate ||
+              DEFAULT_CMS_CONFIG.smsOtpAndAlertTemplate
+          ).replace(/7710080992/g, '9570571516'),
+        };
+      }
     } catch {
       // ignore
     }

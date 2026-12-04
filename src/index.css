@@ -26,6 +26,62 @@
   }
 }
 
+@keyframes safarHighwayFlow {
+  0% {
+    stroke-dashoffset: 64;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes safarCabGlideA {
+  0%, 100% {
+    transform: translate3d(0px, 0px, 0);
+  }
+  50% {
+    transform: translate3d(18px, -6px, 0);
+  }
+}
+
+@keyframes safarCabGlideB {
+  0%, 100% {
+    transform: translate3d(0px, 0px, 0);
+  }
+  50% {
+    transform: translate3d(-16px, 5px, 0);
+  }
+}
+
+@keyframes safarCabGlideC {
+  0%, 100% {
+    transform: translate3d(0px, 0px, 0);
+  }
+  50% {
+    transform: translate3d(14px, 7px, 0);
+  }
+}
+
+.safar-highway-path {
+  stroke-dasharray: 8 8;
+  animation: safarHighwayFlow 3.2s linear infinite;
+}
+
+.safar-cab-glide-a {
+  animation: safarCabGlideA 6s ease-in-out infinite;
+  will-change: transform;
+}
+
+.safar-cab-glide-b {
+  animation: safarCabGlideB 7.2s ease-in-out infinite;
+  will-change: transform;
+}
+
+.safar-cab-glide-c {
+  animation: safarCabGlideC 5.6s ease-in-out infinite;
+  will-change: transform;
+}
+
 @media print {
   body * {
     visibility: hidden;

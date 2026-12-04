@@ -11,6 +11,7 @@ import {
 } from '../types/safar';
 import { normalizeIndianPhone } from './NewBookingModal';
 import { triggerAutomatedWhatsAppWorkflow } from '../lib/pdfAndApis';
+import { invokeNotifyDriverAssigned } from '../lib/bookingSyncService';
 import {
   X,
   UserCheck,
@@ -32,6 +33,7 @@ interface AssignDriverModalProps {
   fleetDrivers: FleetDriver[];
   allBookings?: Booking[];
   onClose: () => void;
+  onWhatsAppResponse?: (responseJson: unknown) => void;
   onSave: (
     bookingId: string,
     driverDetails: {
@@ -53,18 +55,30 @@ export const AssignDriverModal: React.FC<AssignDriverModalProps> = ({
   fleetDrivers,
   allBookings = [],
   onClose,
+  onWhatsAppResponse,
   onSave,
 }) => {
   const [driverName, setDriverName] = useState(booking.driverName || '');
-  const [driverPhone, setDriverPhone] = useState(booking.driverPhone || '+91 ');
+  const [driverPhone, setDriverPhone] = useState(
+    booking.driverPhone ? booking.driverPhone.replace(/^\+91\s*/, '') : ''
+  );
   const [vehicleNumber, setVehicleNumber] = useState(
     booking.vehicleNumber || ''
   );
   const [vehicleModel, setVehicleModel] = useState(
-    booking.vehicleModel || `${booking.vehicleCategory} AC Cab`
+    booking.vehicleModel ||
+      (booking.vehicleCategory === 'Sedan'
+        ? 'Maruti Dzire'
+        : booking.vehicleCategory === 'SUV'
+          ? 'Maruti Ertiga'
+          : booking.vehicleCategory === 'Innova Crysta'
+            ? 'Toyota Innova Crysta'
+            : 'Maruti WagonR')
   );
   const [selectedStatus, setSelectedStatus] = useState<BookingStatus>(
-    booking.status === 'Pending' ? 'Active' : booking.status
+    booking.status === 'Pending' || booking.status === 'Confirmed'
+      ? 'Driver Allotted'
+      : booking.status
   );
   const [tollTax, setTollTax] = useState<number>(booking.tollTax ?? 0);
   const [stateTax, setStateTax] = useState<number>(booking.stateTax ?? 0);
@@ -163,11 +177,11 @@ export const AssignDriverModal: React.FC<AssignDriverModalProps> = ({
       return;
     }
     setDriverName(drv.driverName);
-    setDriverPhone(drv.driverPhone);
+    setDriverPhone(phoneKey || drv.driverPhone);
     setVehicleNumber(drv.vehicleNumber);
     setVehicleModel(drv.vehicleModel);
-    if (selectedStatus === 'Pending') {
-      setSelectedStatus('Active');
+    if (selectedStatus === 'Pending' || selectedStatus === 'Confirmed') {
+      setSelectedStatus('Driver Allotted');
     }
     setValidationError(null);
   };
@@ -178,7 +192,10 @@ export const AssignDriverModal: React.FC<AssignDriverModalProps> = ({
       driverName,
       BLUEPRINT_CONSTRAINTS.MAX_DRIVER_NAME
     );
-    const normalizedPhone = normalizeIndianPhone(driverPhone);
+    const rawDigits = driverPhone.replace(/\D/g, '');
+    const tenDigitDriverPhone =
+      rawDigits.length >= 10 ? rawDigits.slice(-10) : rawDigits;
+    const normalizedPhone = normalizeIndianPhone(tenDigitDriverPhone);
     const cleanPhone = sanitizeString(
       normalizedPhone,
       BLUEPRINT_CONSTRAINTS.MAX_PHONE
@@ -188,25 +205,31 @@ export const AssignDriverModal: React.FC<AssignDriverModalProps> = ({
       BLUEPRINT_CONSTRAINTS.MAX_VEHICLE_NUMBER
     );
     const cleanModel = sanitizeString(
-      vehicleModel,
+      vehicleModel || 'Maruti Dzire',
       BLUEPRINT_CONSTRAINTS.MAX_VEHICLE_MODEL
     );
 
     if (cleanName.length < 2) {
       setValidationError(
-        'Please enter a valid Chauffeur Full Name (at least 2 characters).'
+        'Please enter a valid Driver Name (at least 2 characters).'
       );
       return;
     }
-    if (!BLUEPRINT_CONSTRAINTS.PHONE_REGEX.test(cleanPhone)) {
+    if (tenDigitDriverPhone.length !== 10) {
       setValidationError(
-        'Please enter a valid 10-digit Indian mobile number (e.g. 9818944089).'
+        'Please enter a valid 10-digit Driver Phone number (e.g. 9818944089).'
+      );
+      return;
+    }
+    if (cleanModel.length < 2) {
+      setValidationError(
+        'Please enter a valid Vehicle Model (e.g. Maruti Dzire).'
       );
       return;
     }
     if (cleanPlate.length < 4) {
       setValidationError(
-        'Please enter a valid Vehicle Registration Number (e.g. HR55BE6324).'
+        'Please enter a valid Vehicle Number (e.g. RJ14 XX 1234).'
       );
       return;
     }
@@ -214,19 +237,60 @@ export const AssignDriverModal: React.FC<AssignDriverModalProps> = ({
     setSaving(true);
     setValidationError(null);
     try {
+      // 1. Update row in Supabase `bookings` (`driver_name`, `driver_phone`, `vehicle_model`, `vehicle_number`, `status = 'DRIVER_ASSIGNED'`)
       await onSave(booking.bookingId, {
         driverName: cleanName,
-        driverPhone: cleanPhone,
+        driverPhone: tenDigitDriverPhone,
         vehicleNumber: cleanPlate,
         vehicleModel: cleanModel,
-        markConfirmed: selectedStatus !== 'Pending',
+        markConfirmed: true,
         nextStatus: selectedStatus,
         tollTax: liveFareCalc.cleanToll,
         stateTax: liveFareCalc.cleanState,
         driverAllowance: liveFareCalc.cleanDa,
       });
 
+      // 2. Call `supabase.functions.invoke('whatsapp-service', { body: { action: 'DRIVER_ASSIGNED', payload: updatedBookingObject } })`
       if (autoSendWhatsAppCloud) {
+        const pickupDatetime =
+          booking.pickupDatetime ||
+          `${booking.pickupDate} ${booking.pickupTime}`.trim();
+        const customerTenDigits =
+          booking.customerPhone.replace(/\D/g, '').slice(-10) ||
+          booking.customerPhone;
+        const bookingCodeValue = booking.bookingCode || booking.bookingId;
+
+        const updatedBookingObject = {
+          ...(booking.rawSupabaseRow || {}),
+          id:
+            booking.rawSupabaseRow?.id ??
+            booking.firestoreDocId ??
+            bookingCodeValue,
+          booking_code: bookingCodeValue,
+          booking_id: bookingCodeValue,
+          customer_name: booking.customerName,
+          customer_phone: customerTenDigits,
+          pickup: booking.pickupCity,
+          pickup_location: booking.pickupCity,
+          drop: booking.dropCity,
+          drop_location: booking.dropCity,
+          pickup_datetime: pickupDatetime,
+          trip_type: booking.tripType,
+          vehicle_type: booking.vehicleTypeRaw || booking.vehicleCategory,
+          total_fare: liveFareCalc.totalFare,
+          advance_paid: liveFareCalc.advancePaid,
+          balance_due: liveFareCalc.balanceAmount,
+          remaining_balance: liveFareCalc.balanceAmount,
+          driver_name: cleanName,
+          driver_phone: tenDigitDriverPhone,
+          vehicle_model: cleanModel,
+          vehicle_number: cleanPlate,
+          status: 'DRIVER_ASSIGNED',
+        };
+
+        const waResult = await invokeNotifyDriverAssigned(updatedBookingObject);
+        onWhatsAppResponse?.(waResult.raw_response ?? waResult);
+
         const updatedBooking: Booking = {
           ...booking,
           driverName: cleanName,
@@ -234,6 +298,7 @@ export const AssignDriverModal: React.FC<AssignDriverModalProps> = ({
           vehicleNumber: cleanPlate,
           vehicleModel: cleanModel,
           status: selectedStatus,
+          rawStatus: 'DRIVER_ASSIGNED',
           tollTax: liveFareCalc.cleanToll,
           stateTax: liveFareCalc.cleanState,
           driverAllowance: liveFareCalc.cleanDa,
@@ -245,9 +310,7 @@ export const AssignDriverModal: React.FC<AssignDriverModalProps> = ({
         triggerAutomatedWhatsAppWorkflow(updatedBooking, {
           sendCustomerConfirmation: true,
           sendDriverPickupAlert: true,
-        }).catch(() => {
-          // non-blocking
-        });
+        }).catch(() => {});
       }
 
       onClose();
@@ -261,7 +324,7 @@ export const AssignDriverModal: React.FC<AssignDriverModalProps> = ({
   };
 
   const cleanDriverDigits = driverPhone.replace(/\D/g, '');
-  const driverDutyWhatsAppText = `*SAFAR INDIA CABS - NEW PICKUP DUTY SLIP*\n*Booking ID:* ${booking.bookingId}\n*Customer:* ${booking.customerName} (${booking.customerPhone})\n*Pickup:* ${booking.pickupCity} (${booking.pickupDate} at ${booking.pickupTime})\n*Drop:* ${booking.dropCity}\n*Trip Type:* ${booking.tripType} (${booking.distanceKm} KM)\n*Vehicle:* ${vehicleNumber || 'Assigned Cab'} (${vehicleModel})\n*Toll Tax:* ${formatINR(liveFareCalc.cleanToll)} | *State Tax:* ${formatINR(liveFareCalc.cleanState)}\n*Collect Balance from Customer:* ${formatINR(liveFareCalc.balanceAmount)}\n\nPlease reply *ACCEPTED* to Admin Control Room (+91 7710080992).`;
+  const driverDutyWhatsAppText = `*SAFAR INDIA CABS - NEW PICKUP DUTY SLIP*\n*Booking ID:* ${booking.bookingId}\n*Customer:* ${booking.customerName} (${booking.customerPhone})\n*Pickup:* ${booking.pickupCity} (${booking.pickupDate} at ${booking.pickupTime})\n*Drop:* ${booking.dropCity}\n*Trip Type:* ${booking.tripType} (${booking.distanceKm} KM)\n*Vehicle:* ${vehicleNumber || 'Assigned Cab'} (${vehicleModel})\n*Toll Tax:* ${formatINR(liveFareCalc.cleanToll)} | *State Tax:* ${formatINR(liveFareCalc.cleanState)}\n*Collect Balance from Customer:* ${formatINR(liveFareCalc.balanceAmount)}\n\nPlease reply *ACCEPTED* to Admin Control Room (+91 9570571516).`;
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
@@ -271,14 +334,14 @@ export const AssignDriverModal: React.FC<AssignDriverModalProps> = ({
           <div>
             <div className="flex items-center gap-2">
               <h2 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white font-display">
-                Admin Dispatch, Chauffeur Allotment & Toll/Tax Billing · {booking.bookingId}
+                Assign / Update Driver · {booking.bookingId}
               </h2>
               <span className="px-2 py-0.5 rounded-md text-[11px] font-extrabold bg-amber-500/20 text-amber-800 dark:text-amber-300 border border-amber-500/40">
-                Pending → Active → Completed
+                CONFIRMED → DRIVER_ASSIGNED → COMPLETED
               </span>
             </div>
             <p className="text-xs font-bold text-slate-600 dark:text-slate-300 mt-0.5">
-              Assign chauffeur & vehicle, set trip status (Pending → Active → Completed), and verify Highway Toll / State Tax for final billing
+              Update row in Supabase bookings (status = &apos;DRIVER_ASSIGNED&apos;) and invoke Edge Function <code>whatsapp-service</code> (<code>action: &apos;DRIVER_ASSIGNED&apos;</code>)
             </p>
           </div>
           <button
@@ -338,7 +401,7 @@ export const AssignDriverModal: React.FC<AssignDriverModalProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <div className="space-y-1">
                 <label className="block text-xs font-extrabold text-slate-800 dark:text-slate-200">
-                  Chauffeur Full Name *
+                  Driver Name *
                 </label>
                 <div className="relative">
                   <UserCheck className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -348,7 +411,7 @@ export const AssignDriverModal: React.FC<AssignDriverModalProps> = ({
                     maxLength={BLUEPRINT_CONSTRAINTS.MAX_DRIVER_NAME}
                     value={driverName}
                     onChange={(e) => setDriverName(e.target.value)}
-                    placeholder="Enter or pick chauffeur name"
+                    placeholder="e.g., Rajesh Kumar"
                     className="w-full pl-9 pr-3 py-2 text-sm font-bold bg-slate-50 dark:bg-slate-950 border-2 border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-slate-100 focus:outline-none focus:border-amber-500"
                   />
                 </div>
@@ -356,7 +419,7 @@ export const AssignDriverModal: React.FC<AssignDriverModalProps> = ({
 
               <div className="space-y-1">
                 <label className="block text-xs font-extrabold text-slate-800 dark:text-slate-200">
-                  Chauffeur Mobile Number *
+                  Driver Phone (10 digits) *
                 </label>
                 <div className="relative">
                   <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -369,7 +432,7 @@ export const AssignDriverModal: React.FC<AssignDriverModalProps> = ({
                     onBlur={() =>
                       setDriverPhone((prev) => normalizeIndianPhone(prev))
                     }
-                    placeholder="+91 9818944089"
+                    placeholder="9818944089"
                     className="w-full pl-9 pr-3 py-2 text-sm font-mono font-bold bg-slate-50 dark:bg-slate-950 border-2 border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-slate-100 focus:outline-none focus:border-amber-500"
                   />
                 </div>
@@ -377,7 +440,22 @@ export const AssignDriverModal: React.FC<AssignDriverModalProps> = ({
 
               <div className="space-y-1">
                 <label className="block text-xs font-extrabold text-slate-800 dark:text-slate-200">
-                  Vehicle Registration Plate *
+                  Vehicle Model (e.g., Maruti Dzire) *
+                </label>
+                <input
+                  type="text"
+                  required
+                  maxLength={BLUEPRINT_CONSTRAINTS.MAX_VEHICLE_MODEL}
+                  value={vehicleModel}
+                  onChange={(e) => setVehicleModel(e.target.value)}
+                  placeholder="Maruti Dzire"
+                  className="w-full px-3 py-2 text-sm font-bold bg-slate-50 dark:bg-slate-950 border-2 border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-slate-100 focus:outline-none focus:border-amber-500"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-xs font-extrabold text-slate-800 dark:text-slate-200">
+                  Vehicle Number (e.g., RJ14 XX 1234) *
                 </label>
                 <div className="relative">
                   <Car className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -389,24 +467,10 @@ export const AssignDriverModal: React.FC<AssignDriverModalProps> = ({
                     onChange={(e) =>
                       setVehicleNumber(e.target.value.toUpperCase())
                     }
-                    placeholder="HR55BE6324"
+                    placeholder="RJ14 XX 1234"
                     className="w-full pl-9 pr-3 py-2 text-sm font-mono font-bold uppercase bg-slate-50 dark:bg-slate-950 border-2 border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-slate-100 focus:outline-none focus:border-amber-500"
                   />
                 </div>
-              </div>
-
-              <div className="space-y-1">
-                <label className="block text-xs font-extrabold text-slate-800 dark:text-slate-200">
-                  Dispatched Car Make & Model
-                </label>
-                <input
-                  type="text"
-                  maxLength={BLUEPRINT_CONSTRAINTS.MAX_VEHICLE_MODEL}
-                  value={vehicleModel}
-                  onChange={(e) => setVehicleModel(e.target.value)}
-                  placeholder="Swift Dzire / Innova Crysta"
-                  className="w-full px-3 py-2 text-sm font-bold bg-slate-50 dark:bg-slate-950 border-2 border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-slate-100 focus:outline-none focus:border-amber-500"
-                />
               </div>
             </div>
 
@@ -469,16 +533,16 @@ export const AssignDriverModal: React.FC<AssignDriverModalProps> = ({
             {/* Trip Status Lifecycle Selector (Pending -> Driver Allotted -> Active -> Completed -> Cancelled) */}
             <div className="space-y-1.5">
               <label className="block text-xs font-extrabold text-slate-800 dark:text-slate-200">
-                Update Booking Dispatch Status (Pending → Driver Allotted → Active → Completed → Cancelled)
+                Update Booking Dispatch Status (CONFIRMED → DRIVER_ASSIGNED → COMPLETED)
               </label>
               <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                 {(
                   [
-                    { status: 'Pending', label: '1. Pending' },
-                    { status: 'Driver Allotted', label: '2. Driver Allotted' },
-                    { status: 'Active', label: '3. Active' },
-                    { status: 'Completed', label: '4. Completed' },
-                    { status: 'Cancelled', label: '5. Cancelled' },
+                    { status: 'Pending', label: '1. CONFIRMED' },
+                    { status: 'Driver Allotted', label: '2. DRIVER_ASSIGNED' },
+                    { status: 'Active', label: '3. ACTIVE' },
+                    { status: 'Completed', label: '4. COMPLETED' },
+                    { status: 'Cancelled', label: '5. CANCELLED' },
                   ] as const
                 ).map((item) => (
                   <button
@@ -504,14 +568,14 @@ export const AssignDriverModal: React.FC<AssignDriverModalProps> = ({
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <a
-                  href={`tel:${cleanDriverDigits || '917710080992'}`}
+                  href={`tel:${cleanDriverDigits || '919570571516'}`}
                   className="px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <Phone className="w-3.5 h-3.5 text-amber-400" />
                   <span>Call Driver</span>
                 </a>
                 <a
-                  href={`https://wa.me/${cleanDriverDigits || '917710080992'}?text=${encodeURIComponent(driverDutyWhatsAppText)}`}
+                  href={`https://wa.me/${cleanDriverDigits || '919570571516'}?text=${encodeURIComponent(driverDutyWhatsAppText)}`}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
@@ -520,7 +584,7 @@ export const AssignDriverModal: React.FC<AssignDriverModalProps> = ({
                   <span>WhatsApp Duty Slip</span>
                 </a>
                 <a
-                  href={`sms:${cleanDriverDigits || '917710080992'}?body=${encodeURIComponent(
+                  href={`sms:${cleanDriverDigits || '919570571516'}?body=${encodeURIComponent(
                     `SafarIndiaCabs Duty ${booking.bookingId}: Pickup ${booking.customerName} (${booking.customerPhone}) at ${booking.pickupCity} on ${booking.pickupDate} ${booking.pickupTime}. Drop: ${booking.dropCity}. Collect INR ${liveFareCalc.balanceAmount}.`
                   )}`}
                   className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
@@ -545,9 +609,9 @@ export const AssignDriverModal: React.FC<AssignDriverModalProps> = ({
                 className="text-xs text-emerald-950 dark:text-emerald-200 cursor-pointer leading-relaxed"
               >
                 <strong className="font-extrabold">
-                  Auto-Send Meta WhatsApp Cloud API ({WHATSAPP_CLOUD_CONFIG.phoneNumberId}):
+                  Edge Function `whatsapp-service` (action: &apos;DRIVER_ASSIGNED&apos;):
                 </strong>{' '}
-                Dispatches Chauffeur & Cab details to Customer ({booking.customerPhone}) and Pickup Duty Alert to Chauffeur.
+                Sends template <code>driver_assigned_customer</code> (7 params) to Customer ({booking.customerPhone}) and template <code>driver_pickup_alert</code> (8 params) to Driver.
               </label>
             </div>
 
@@ -563,13 +627,11 @@ export const AssignDriverModal: React.FC<AssignDriverModalProps> = ({
               <button
                 type="submit"
                 disabled={saving}
-                className="px-5 py-2.5 text-xs font-extrabold text-slate-950 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 rounded-xl inline-flex items-center gap-1.5 shadow-sm cursor-pointer"
+                className="px-5 py-2.5 text-xs font-extrabold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 rounded-xl inline-flex items-center gap-1.5 shadow-sm cursor-pointer"
               >
-                <CheckCircle2 className="w-4 h-4" />
+                <MessageSquare className="w-4 h-4" />
                 <span>
-                  {saving
-                    ? 'Saving & Syncing...'
-                    : `Save Dispatch (${selectedStatus}) & Sync Supabase`}
+                  {saving ? 'Saving & Sending WhatsApp...' : 'Save & Send WhatsApp'}
                 </span>
               </button>
             </div>

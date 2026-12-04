@@ -98,6 +98,11 @@ export interface Booking {
   firestoreDocId?: string;
   syncedCollection?: string;
   timestampMs?: number;
+  bookingCode?: string;
+  pickupDatetime?: string;
+  vehicleTypeRaw?: string;
+  rawStatus?: string;
+  rawSupabaseRow?: Record<string, unknown>;
 }
 
 export interface TariffPlan {
@@ -267,8 +272,8 @@ export const OFFICIAL_SUBTITLE =
   'A1 COMMERCIAL CAB & CORPORATE TRAVEL SERVICES • NORTH INDIA';
 export const OFFICIAL_PROPRIETOR = 'Aman Mishra';
 export const OFFICIAL_EMAIL = 'Safarindiacabs01@gmail.com';
-export const OFFICIAL_HELPLINE = '+91 7710080992';
-export const OFFICIAL_ADMIN_WHATSAPP = '917710080992';
+export const OFFICIAL_HELPLINE = '+91 9570571516';
+export const OFFICIAL_ADMIN_WHATSAPP = '919570571516';
 export const OFFICIAL_REGISTERED_ADDRESS =
   'H NO 143 STREET 4 JHARODA MAJRA NORTH DELHI BURARI 110084';
 export const OFFICIAL_ADMIN_PORTAL_URL = 'https://admin.safarindiacabs.com';
@@ -294,7 +299,7 @@ export const WHATSAPP_CLOUD_CONFIG = {
   accessToken:
     'EAAQJwftBnh4BSwB6NchrSSk726GnyhBhQ7KsRCdJjYD5ZBM9SzymkFEypXNws84BpndbNVe3VpY48pDjjXZBZAdKbPboZBXlf8nzHhemNmvWNlwStfkcGSFfMTpPTExnhZAalcnx36ZBqXRhJeZBJo1NoJtjXhdZBo1zTJjywIOp6XKyW8poIxwlc5syie5J2qvubAZDZD',
   endpoint: 'https://graph.facebook.com/v20.0/902764639583293/messages',
-  adminWhatsappNumber: '917710080992',
+  adminWhatsappNumber: '919570571516',
 } as const;
 
 export const RAZORPAY_DEFAULT_CONFIG = {
@@ -536,12 +541,35 @@ const LEGACY_SAMPLE_CUSTOMERS = new Set([
   'siddharth malhotra',
   'prashant verma',
   'meenakshi sundaram',
+  'amitabh verma',
+  'gaurav malhotra',
+  'priya nair',
+  'rohit kumar',
+]);
+
+const LEGACY_SAMPLE_BOOKING_IDS = new Set([
+  'SIC2601',
+  'SIC2602',
+  'SIC2603',
+  'SIC2604',
+  'SIC2605',
+  'SIC2606',
+  'SIC2607',
+  'SIC2608',
+  'SIC2609',
+  'SIC2610',
+  'SIC5442',
 ]);
 
 export function isSampleDemoBooking(b: Booking): boolean {
   if (!b) return false;
   const nameLower = (b.customerName || '').trim().toLowerCase();
-  return LEGACY_SAMPLE_CUSTOMERS.has(nameLower);
+  const idUpper = (b.bookingId || '').trim().toUpperCase();
+  return (
+    LEGACY_SAMPLE_CUSTOMERS.has(nameLower) ||
+    LEGACY_SAMPLE_BOOKING_IDS.has(idUpper) ||
+    b.createdBy === 'supabase_seed'
+  );
 }
 
 export const DEFAULT_TARIFF_PLANS: Omit<TariffPlan, 'createdBy' | 'updatedAt'>[] = [
@@ -679,168 +707,10 @@ export const INITIAL_SAMPLE_DRIVERS: Omit<FleetDriver, 'createdBy' | 'updatedAt'
   },
 ];
 
-export const INITIAL_SAMPLE_BOOKINGS: Omit<Booking, 'createdBy' | 'createdAt' | 'updatedAt'>[] = [
-  {
-    bookingId: 'SIC2604',
-    customerName: 'Amitabh Verma',
-    customerPhone: '+91 9811458290',
-    customerEmail: 'amitabh.verma@gmail.com',
-    customerGstin: '',
-    tripType: 'Round Trip Outstation',
-    pickupCity: 'Connaught Place, New Delhi',
-    dropCity: 'Chandigarh Sector 17',
-    pickupDate: new Date().toISOString().slice(0, 10),
-    pickupTime: '07:00 AM',
-    sameDayReturn: true,
-    vehicleCategory: 'Sedan',
-    distanceKm: 260,
-    tripDays: 1,
-    perKmRate: 13,
-    baseFare: 3380,
-    driverAllowance: 350,
-    tollTax: 420,
-    stateTax: 350,
-    nightCharges: 0,
-    marketDiscount: 200,
-    gstAmount: 215,
-    totalFare: 4515,
-    paymentMode: '20% Advance',
-    advancePaid: 903,
-    balanceAmount: 3612,
-    status: 'Pending',
-    workflowStage: 'Confirmed',
-    bookingSource: 'Website',
-    specialInstructions: 'Customer booked on safarindiacabs.com — requires fast highway Tag cab.',
-    internalNotes: '20% Advance ₹903 verified via Razorpay.',
-    driverName: '',
-    driverPhone: '',
-    vehicleNumber: '',
-    vehicleModel: '',
-    invoiceNumber: '',
-    invoiceReady: false,
-    timestampMs: Date.now() - 1000 * 60 * 15,
-  },
-  {
-    bookingId: 'SIC2608',
-    customerName: 'Gaurav Malhotra',
-    customerPhone: '+91 9873219045',
-    customerEmail: 'gaurav.malhotra@corpindia.in',
-    customerGstin: '07AABCU9603R1ZM',
-    tripType: 'Round Trip Outstation',
-    pickupCity: 'IGI Airport T3, New Delhi',
-    dropCity: 'Jaipur Pink City, Rajasthan',
-    pickupDate: new Date().toISOString().slice(0, 10),
-    pickupTime: '06:30 AM',
-    sameDayReturn: false,
-    vehicleCategory: 'Innova Crysta',
-    distanceKm: 600,
-    tripDays: 2,
-    perKmRate: 21,
-    baseFare: 12600,
-    driverAllowance: 1000,
-    tollTax: 650,
-    stateTax: 750,
-    nightCharges: 0,
-    marketDiscount: 200,
-    gstAmount: 740,
-    totalFare: 15540,
-    paymentMode: '20% Advance',
-    advancePaid: 3108,
-    balanceAmount: 12432,
-    status: 'Active',
-    workflowStage: 'Trip Started',
-    bookingSource: 'Customer Android App',
-    specialInstructions: 'Corporate executive pickup at Terminal 3 Pillar 14.',
-    internalNotes: 'Chauffeur Surinder Singh on active duty.',
-    driverName: 'Surinder Singh',
-    driverPhone: '+91 9810443210',
-    vehicleNumber: 'DL01CAB8821',
-    vehicleModel: 'Toyota Innova Crysta 6+1 Captain',
-    invoiceNumber: '',
-    invoiceReady: false,
-    timestampMs: Date.now() - 1000 * 60 * 45,
-  },
-  {
-    bookingId: 'SIC2609',
-    customerName: 'Priya Nair',
-    customerPhone: '+91 9958112340',
-    customerEmail: 'priya.nair@outlook.com',
-    customerGstin: '',
-    tripType: 'One Way Outstation',
-    pickupCity: 'Noida Sector 62',
-    dropCity: 'Dehradun Rajpur Road, Uttarakhand',
-    pickupDate: new Date().toISOString().slice(0, 10),
-    pickupTime: '08:30 AM',
-    sameDayReturn: false,
-    vehicleCategory: 'SUV',
-    distanceKm: 310,
-    tripDays: 1,
-    perKmRate: 19,
-    baseFare: 5890,
-    driverAllowance: 400,
-    tollTax: 380,
-    stateTax: 450,
-    nightCharges: 0,
-    marketDiscount: 200,
-    gstAmount: 346,
-    totalFare: 7266,
-    paymentMode: '20% Advance',
-    advancePaid: 1453,
-    balanceAmount: 5813,
-    status: 'Pending',
-    workflowStage: 'Requested',
-    bookingSource: 'Website',
-    specialInstructions: 'Family with 3 luggage bags, requested clean Ertiga SUV.',
-    internalNotes: 'Awaiting chauffeur allotment.',
-    driverName: '',
-    driverPhone: '',
-    vehicleNumber: '',
-    vehicleModel: '',
-    invoiceNumber: '',
-    invoiceReady: false,
-    timestampMs: Date.now() - 1000 * 60 * 90,
-  },
-  {
-    bookingId: 'SIC5442',
-    customerName: 'Rohit kumar',
-    customerPhone: '+91 9990710871',
-    customerEmail: 'Safarindiacabs01@gmail.com',
-    customerGstin: '',
-    tripType: 'Round Trip Outstation',
-    pickupCity: 'Nathupura Burari 110084',
-    dropCity: 'Dera Bassi Punjab',
-    pickupDate: '2026-10-30',
-    pickupTime: '08:30 AM',
-    sameDayReturn: true,
-    vehicleCategory: 'Sedan',
-    distanceKm: 460,
-    tripDays: 1,
-    perKmRate: 14,
-    baseFare: 6426,
-    driverAllowance: 0,
-    tollTax: 660,
-    stateTax: 400,
-    nightCharges: 0,
-    marketDiscount: 0,
-    gstAmount: 374,
-    totalFare: 7860,
-    paymentMode: 'Full Paid',
-    advancePaid: 7860,
-    balanceAmount: 0,
-    status: 'Completed',
-    workflowStage: 'Trip Completed',
-    bookingSource: 'Website',
-    specialInstructions: 'Official verified outstation round trip.',
-    internalNotes: 'Settled in full — GST Invoice SIC-2026-5442 issued.',
-    driverName: 'NITISH KUMAR',
-    driverPhone: '+91 9818944089',
-    vehicleNumber: 'HR55BE6324',
-    vehicleModel: 'Sedan AC (Swift Dzire / Toyota Etios)',
-    invoiceNumber: 'SIC-2026-5442',
-    invoiceReady: true,
-    timestampMs: Date.now() - 1000 * 60 * 180,
-  },
-];
+export const INITIAL_SAMPLE_BOOKINGS: Omit<
+  Booking,
+  'createdBy' | 'createdAt' | 'updatedAt'
+>[] = [];
 
 export function extractTimestampMs(val: unknown): number {
   if (!val) return 0;
@@ -898,7 +768,14 @@ export function normalizeIncomingBooking(
   if (!raw || typeof raw !== 'object') return null;
 
   const explicitId = String(
-    raw.bookingId || raw.booking_id || raw.referenceId || raw.bookingRef || raw.id || ''
+    raw.booking_code ||
+      raw.bookingCode ||
+      raw.bookingId ||
+      raw.booking_id ||
+      raw.referenceId ||
+      raw.bookingRef ||
+      raw.id ||
+      ''
   ).trim();
   const explicitDigits = explicitId.replace(/\D/g, '');
   const docDigits = String(docId || '').replace(/\D/g, '');
@@ -910,14 +787,25 @@ export function normalizeIncomingBooking(
       .reduce((acc, ch) => (acc * 31 + ch.charCodeAt(0)) | 0, 7)
   );
 
+  const rawBookingCode = String(
+    raw.booking_code || raw.bookingCode || raw.booking_id || raw.bookingId || ''
+  ).trim();
+
   const bookingId =
-    explicitId.toUpperCase().startsWith('SIC') && explicitDigits.length >= 4
-      ? `SIC${explicitDigits.slice(0, 8)}`
-      : explicitDigits.length >= 4
-      ? `SIC${explicitDigits.slice(-6)}`
-      : String(docId || '').toUpperCase().startsWith('SIC') && docDigits.length >= 4
-      ? `SIC${docDigits.slice(0, 8)}`
-      : `SIC${2608 + (docHash % 7300)}`;
+    rawBookingCode.length >= 3
+      ? rawBookingCode
+      : explicitId.toUpperCase().startsWith('SIC') && explicitDigits.length >= 4
+        ? `SIC${explicitDigits.slice(0, 8)}`
+        : explicitId.length >= 4 &&
+            /^[A-Z0-9_-]+$/i.test(explicitId) &&
+            !/^\d+$/.test(explicitId)
+          ? explicitId.toUpperCase()
+          : explicitDigits.length >= 4
+            ? `SIC${explicitDigits.slice(-6)}`
+            : String(docId || '').toUpperCase().startsWith('SIC') &&
+                docDigits.length >= 4
+              ? `SIC${docDigits.slice(0, 8)}`
+              : `SIC${2608 + (docHash % 7300)}`;
 
   const customerName = String(
     raw.customerName ||
@@ -955,39 +843,45 @@ export function normalizeIncomingBooking(
     : 'Round Trip Outstation';
 
   const pickupCity = String(
-    raw.pickup_location ||
+    raw.pickup ||
+      raw.pickup_location ||
       raw.pickupCity ||
       raw.pickup_city ||
       raw.pickupLocation ||
-      raw.pickup ||
       raw.from ||
       raw.origin ||
       'New Delhi'
   ).trim();
 
   const dropCity = String(
-    raw.drop_location ||
+    raw.drop ||
+      raw.drop_location ||
       raw.dropCity ||
       raw.drop_city ||
       raw.dropLocation ||
-      raw.drop ||
       raw.to ||
       raw.destination ||
       'Outstation Destination'
   ).trim();
 
   const todayStr = new Date().toISOString().slice(0, 10);
+  const rawPickupDatetime = String(
+    raw.pickup_datetime || raw.pickupDatetime || ''
+  ).trim();
   const rawDate = String(
     raw.trip_date ||
       raw.pickupDate ||
       raw.pickup_date ||
       raw.travelDate ||
       raw.date ||
+      (rawPickupDatetime ? rawPickupDatetime.split(/[T ]/)[0] : '') ||
       todayStr
   ).trim();
   const pickupDate = /^\d{4}-\d{2}-\d{2}/.test(rawDate)
     ? rawDate.slice(0, 10)
-    : todayStr;
+    : rawDate.length >= 6
+      ? rawDate
+      : todayStr;
 
   const pickupTime = String(
     raw.trip_time ||
@@ -995,6 +889,11 @@ export function normalizeIncomingBooking(
       raw.pickup_time ||
       raw.travelTime ||
       raw.time ||
+      (rawPickupDatetime.includes('T')
+        ? rawPickupDatetime.split('T')[1]?.slice(0, 8) || ''
+        : rawPickupDatetime.includes(' ')
+          ? rawPickupDatetime.split(' ').slice(1).join(' ').trim()
+          : '') ||
       '08:00 AM'
   ).trim();
 
@@ -1005,6 +904,7 @@ export function normalizeIncomingBooking(
       raw.cabCategory ||
       raw.cabType ||
       raw.carType ||
+      raw.vehicle_model ||
       'Sedan'
   ).toLowerCase();
   const vehicleCategory: VehicleCategory =
@@ -1077,6 +977,7 @@ export function normalizeIncomingBooking(
     raw.total_fare ||
       raw.totalFare ||
       raw.totalAmount ||
+      raw.estimated_fare ||
       raw.fare ||
       raw.amount ||
       0
@@ -1121,7 +1022,7 @@ export function normalizeIncomingBooking(
       : computedTaxable + gstAmount;
 
   const rawPaymentMode = String(
-    raw.paymentMode || raw.payment_mode || ''
+    raw.paymentMode || raw.payment_mode || raw.payment_status || ''
   ).toLowerCase();
   const advancePaid =
     Number(raw.advance_paid ?? raw.advancePaid ?? raw.paidAmount ?? -1) >= 0
@@ -1132,14 +1033,16 @@ export function normalizeIncomingBooking(
 
   const balanceAmount =
     Number(
-      raw.remaining_balance ??
+      raw.balance_due ??
+        raw.remaining_balance ??
         raw.balanceAmount ??
         raw.balance_amount ??
         raw.dueAmount ??
         -1
     ) >= 0
       ? Number(
-          raw.remaining_balance ??
+          raw.balance_due ??
+            raw.remaining_balance ??
             raw.balanceAmount ??
             raw.balance_amount ??
             raw.dueAmount
@@ -1162,7 +1065,9 @@ export function normalizeIncomingBooking(
     ? 'Completed'
     : rawStatus.includes('cancel')
       ? 'Cancelled'
-      : rawStatus.includes('allot') || rawStatus.includes('assign')
+      : rawStatus.includes('driver_assigned') ||
+          rawStatus.includes('allot') ||
+          rawStatus.includes('assign')
         ? 'Driver Allotted'
         : rawStatus.includes('active') ||
             rawStatus.includes('started') ||
@@ -1254,6 +1159,21 @@ export function normalizeIncomingBooking(
       extractTimestampMs(raw.timestamp) ||
       extractTimestampMs(raw.bookedAt) ||
       Number(raw.timestampMs || Date.now()),
+    bookingCode: rawBookingCode || bookingId,
+    pickupDatetime:
+      rawPickupDatetime || `${pickupDate} ${pickupTime}`.trim(),
+    vehicleTypeRaw: String(
+      raw.vehicle_type || raw.vehicleCategory || vehicleCategory
+    ).trim(),
+    rawStatus: String(
+      raw.status ||
+        (status === 'Driver Allotted'
+          ? 'DRIVER_ASSIGNED'
+          : status === 'Completed'
+            ? 'COMPLETED'
+            : 'CONFIRMED')
+    ).trim(),
+    rawSupabaseRow: { ...raw },
   };
 
   if (isSampleDemoBooking(normalized)) {

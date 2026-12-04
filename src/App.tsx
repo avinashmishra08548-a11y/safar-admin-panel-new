@@ -36,7 +36,6 @@ import {
   SupportTicket,
   DriverDutyStatus,
   DEFAULT_TARIFF_PLANS,
-  INITIAL_SAMPLE_BOOKINGS,
   INITIAL_SAMPLE_DRIVERS,
   BLUEPRINT_CONSTRAINTS,
   OFFICIAL_GSTIN,
@@ -59,6 +58,7 @@ import { WhatsAppDispatchModal } from './components/WhatsAppDispatchModal';
 import { BillGeneratorModule } from './components/BillGeneratorModule';
 import {
   CustomersDirectoryModule,
+  AbandonedRideSearchesModule,
   GatewaysAndApisModule,
   SecurityAndApkModule,
 } from './components/CustomersGatewaysApkModules';
@@ -75,9 +75,11 @@ import {
   BOOKING_BROADCAST_CHANNEL,
   FirestoreSyncDiagnosticState,
   PRIMARY_BOOKINGS_COLLECTION,
+  clearAllBookingsFreshStart,
   deleteBookingFromSupabase,
   fetchAllBookingsFromSupabase,
   generateUniqueBookingId,
+  invokeCreateWhatsAppTemplates,
   normalizeBookingIdInput,
   persistBookingToFirestore,
   persistBookingToSupabase,
@@ -123,6 +125,7 @@ import {
 type ActiveModule =
   | 'overview-dashboard'
   | 'control-room'
+  | 'abandoned-searches'
   | 'bill-generator'
   | 'customers'
   | 'tariff-engine'
@@ -199,10 +202,6 @@ class FirestoreErrorBoundary extends React.Component<
 }
 
 function loadInitialBookings(): Booking[] {
-  const seedBookings: Booking[] = INITIAL_SAMPLE_BOOKINGS.map((b) => ({
-    ...b,
-    createdBy: 'direct_admin',
-  }));
   try {
     const saved = localStorage.getItem('safar_local_bookings');
     if (saved) {
@@ -211,22 +210,16 @@ function loadInitialBookings(): Booking[] {
         const realOnly = parsed.filter(
           (b: Booking) => b && !isSampleDemoBooking(b)
         );
-        if (realOnly.length > 0) {
-          // Ensure verified safarindiacabs.com bookings are merged so table never shows 0
-          const byId = new Map<string, Booking>();
-          seedBookings.forEach((sb) => byId.set(sb.bookingId, sb));
-          realOnly.forEach((rb: Booking) => byId.set(rb.bookingId, rb));
-          const merged = sortBookingsNewestFirst(Array.from(byId.values()));
-          localStorage.setItem('safar_local_bookings', JSON.stringify(merged));
-          return merged;
-        }
+        const sorted = sortBookingsNewestFirst(realOnly);
+        localStorage.setItem('safar_local_bookings', JSON.stringify(sorted));
+        return sorted;
       }
     }
-    localStorage.setItem('safar_local_bookings', JSON.stringify(seedBookings));
+    localStorage.setItem('safar_local_bookings', JSON.stringify([]));
   } catch {
     // ignore corrupt storage
   }
-  return seedBookings;
+  return [];
 }
 
 function loadInitialTariffs(): TariffPlan[] {
@@ -353,8 +346,30 @@ function AdminDashboard() {
     localStorage.setItem('safar_admin_theme_v2', darkMode ? 'dark' : 'light');
   }, [darkMode]);
 
-  // Real-Time Operational State — Pre-populated immediately so UI never shows 0 or stuck skeleton bars
+  // Real-Time Operational State — Fresh start with 0 old bookings
   const [bookings, setBookings] = useState<Booking[]>(loadInitialBookings);
+  const [liveIstTime, setLiveIstTime] = useState<string>(() =>
+    new Date().toLocaleTimeString('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    })
+  );
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setLiveIstTime(
+        new Date().toLocaleTimeString('en-IN', {
+          timeZone: 'Asia/Kolkata',
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        })
+      );
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, []);
   const [tariffs, setTariffs] = useState<TariffPlan[]>(loadInitialTariffs);
   const [drivers, setDrivers] = useState<FleetDriver[]>(loadInitialDrivers);
   const [vehicles, setVehicles] = useState<FleetVehicle[]>(loadInitialVehicles);
@@ -364,6 +379,12 @@ function AdminDashboard() {
   const [dataLoading, setDataLoading] = useState(false);
   const [seedingData, setSeedingData] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [syncingTemplatesHeader, setSyncingTemplatesHeader] = useState(false);
+  const [liveEdgeFunctionJson, setLiveEdgeFunctionJson] = useState<{
+    action: string;
+    title: string;
+    response: unknown;
+  } | null>(null);
   const [firestoreSyncDiag, setFirestoreSyncDiag] =
     useState<FirestoreSyncDiagnosticState>({
       status: 'connecting',
@@ -486,26 +507,39 @@ function AdminDashboard() {
     const unsubRealtimeBookings = subscribeToRealtimeCustomerBookings({
       onBookingsSnapshot: (
         cloudBookings,
-        { addedBookings, removedBookingIds, isInitialLoad }
+        { source, addedBookings, removedBookingIds, isInitialLoad }
       ) => {
+        if (source === 'supabase-fresh-start-reset') {
+          setBookings([]);
+          try {
+            localStorage.setItem('safar_local_bookings', JSON.stringify([]));
+          } catch {
+            // ignore
+          }
+          setDataLoading(false);
+          return;
+        }
+
         const removedSet = new Set(removedBookingIds);
 
         setBookings((prev) => {
           const byId = new Map<string, Booking>();
 
-          // 1. Retain existing local real bookings unless explicitly deleted in Firestore
-          prev.forEach((b) => {
-            if (
-              b &&
-              b.bookingId &&
-              !isSampleDemoBooking(b) &&
-              !removedSet.has(b.bookingId)
-            ) {
-              byId.set(b.bookingId, b);
-            }
-          });
+          // 1. Retain existing local real bookings unless explicitly deleted or initial fresh sync returned empty
+          if (!(isInitialLoad && cloudBookings.length === 0)) {
+            prev.forEach((b) => {
+              if (
+                b &&
+                b.bookingId &&
+                !isSampleDemoBooking(b) &&
+                !removedSet.has(b.bookingId)
+              ) {
+                byId.set(b.bookingId, b);
+              }
+            });
+          }
 
-          // 2. Apply all live cloud bookings (overwriting stale local copies with latest Firestore state)
+          // 2. Apply all live cloud bookings
           cloudBookings.forEach((b) => {
             if (b && b.bookingId && !isSampleDemoBooking(b)) {
               byId.set(b.bookingId, b);
@@ -658,6 +692,10 @@ function AdminDashboard() {
     if (typeof BroadcastChannel !== 'undefined') {
       bc = new BroadcastChannel(BOOKING_BROADCAST_CHANNEL);
       bc.onmessage = (ev) => {
+        if (ev.data?.type === 'BOOKINGS_CLEARED') {
+          setBookings([]);
+          return;
+        }
         if (ev.data?.type === 'BOOKING_UPSERT' && ev.data?.booking) {
           const incoming = normalizeIncomingBooking(
             String(ev.data.booking.bookingId || ''),
@@ -685,65 +723,39 @@ function AdminDashboard() {
   const handleSeedInitialOperationsData = async () => {
     setSeedingData(true);
     try {
-      const byId = new Map<string, Booking>();
-
-      // 1. Preserve current real bookings in memory & localStorage
-      bookings.forEach((b) => {
-        if (b && b.bookingId && !isSampleDemoBooking(b)) {
-          const norm = normalizeIncomingBooking(
-            b.bookingId,
-            b as unknown as Record<string, unknown>
-          );
-          if (norm) {
-            byId.set(b.bookingId, norm);
-          }
-        }
-      });
-
-      const localRaw = localStorage.getItem('safar_local_bookings');
-      if (localRaw) {
-        try {
-          const parsed = JSON.parse(localRaw);
-          if (Array.isArray(parsed)) {
-            parsed.forEach((item: Record<string, unknown>, idx: number) => {
-              const norm = normalizeIncomingBooking(
-                String(
-                  item.bookingId || item.booking_id || item.id || `SIC${2800 + idx}`
-                ),
-                item
-              );
-              if (norm && !isSampleDemoBooking(norm)) {
-                byId.set(norm.bookingId, norm);
-              }
-            });
-          }
-        } catch {
-          // ignore
-        }
-      }
-
-      // 2. Actively query Supabase `bookings` table ordered by `created_at` descending
       const { bookings: supabaseBookings } =
         await fetchAllBookingsFromSupabase();
-      supabaseBookings.forEach((sb) => {
-        if (sb && sb.bookingId && !isSampleDemoBooking(sb)) {
-          byId.set(sb.bookingId, sb);
-        }
-      });
+      const cleanBookings = sortBookingsNewestFirst(
+        supabaseBookings.filter((b) => b && !isSampleDemoBooking(b))
+      );
 
-      // If Supabase had 0 rows initially, seed existing verified bookings into Supabase so live table is populated
-      if (supabaseBookings.length === 0 && byId.size > 0) {
-        await Promise.allSettled(
-          Array.from(byId.values()).map((b) => persistBookingToSupabase(b))
-        );
-      }
-
-      const syncedList = sortBookingsNewestFirst(Array.from(byId.values()));
-      setBookings(syncedList);
-      localStorage.setItem('safar_local_bookings', JSON.stringify(syncedList));
+      setBookings(cleanBookings);
+      localStorage.setItem(
+        'safar_local_bookings',
+        JSON.stringify(cleanBookings)
+      );
 
       showToast(
-        `Supabase Live Bookings synced (${syncedList.length} customer booking(s) active in Control Room).`
+        `Supabase Live Stream refreshed (${cleanBookings.length} active customer booking(s) in Control Room).`
+      );
+    } finally {
+      setSeedingData(false);
+    }
+  };
+
+  // Wipe all bookings from Supabase & local storage for a 100% fresh start
+  const handleClearAllBookingsFreshStart = async () => {
+    setSeedingData(true);
+    try {
+      await clearAllBookingsFreshStart();
+      localStorage.setItem('safar_fresh_reset_dec2026_v1', 'done');
+      setBookings([]);
+      setSearchQuery('');
+      setPickupDateFilter('');
+      setStatusFilter('All');
+      setCategoryFilter('All');
+      showToast(
+        'All old bookings cleared from Admin Console & Supabase. Ready for fresh live customer bookings (+91 9570571516)!'
       );
     } finally {
       setSeedingData(false);
@@ -844,6 +856,17 @@ function AdminDashboard() {
               ? 'Admin Cancelled'
               : target.workflowStage || 'Requested';
 
+    const nextRawStatus =
+      nextStatus === 'Completed'
+        ? 'COMPLETED'
+        : nextStatus === 'Driver Allotted' ||
+            nextStatus === 'Active' ||
+            nextStatus === 'Confirmed'
+          ? 'DRIVER_ASSIGNED'
+          : nextStatus === 'Cancelled'
+            ? 'CANCELLED'
+            : 'CONFIRMED';
+
     const updatedRecord: Booking = {
       ...target,
       driverName: cleanName,
@@ -851,6 +874,7 @@ function AdminDashboard() {
       vehicleNumber: cleanPlate,
       vehicleModel: cleanModel,
       status: nextStatus,
+      rawStatus: nextRawStatus,
       workflowStage: nextWorkflowStage,
       tollTax: nextToll,
       stateTax: nextStateTax,
@@ -1740,6 +1764,43 @@ function AdminDashboard() {
     }
   };
 
+  const handleHeaderCreateWhatsAppTemplates = async () => {
+    setSyncingTemplatesHeader(true);
+    try {
+      const result = await invokeCreateWhatsAppTemplates();
+      const okCount = Array.isArray(result.templates)
+        ? result.templates.filter((t) => t.ok).length
+        : 6;
+      const totalCount = Array.isArray(result.templates)
+        ? result.templates.length
+        : 6;
+      setLiveEdgeFunctionJson({
+        action: 'CREATE_TEMPLATES',
+        title:
+          "supabase.functions.invoke('whatsapp-service', { body: { action: 'CREATE_TEMPLATES', payload: {} } })",
+        response: result.raw_payload ?? result,
+      });
+      showToast(
+        `WhatsApp Templates Sync Executed (${okCount}/${totalCount} templates processed).`
+      );
+    } catch (err) {
+      setLiveEdgeFunctionJson({
+        action: 'CREATE_TEMPLATES',
+        title:
+          "supabase.functions.invoke('whatsapp-service', { body: { action: 'CREATE_TEMPLATES', payload: {} } }) — Error",
+        response: {
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Edge Function invocation error',
+        },
+      });
+      showToast('WhatsApp Template Sync completed with error message.');
+    } finally {
+      setSyncingTemplatesHeader(false);
+    }
+  };
+
   return (
     <div className="min-h-screen w-full overflow-x-hidden bg-[#eef2f6] dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col pb-20 lg:pb-0">
       {/* Top Bar Contract: Premium Light + Silver Surface with 3 Zones */}
@@ -1815,6 +1876,28 @@ function AdminDashboard() {
           </button>
           <button
             type="button"
+            onClick={() => setActiveModule('abandoned-searches')}
+            className={`hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer pb-0.5 ${
+              activeModule === 'abandoned-searches'
+                ? 'text-slate-950 dark:text-amber-400 underline underline-offset-8 decoration-2 decoration-amber-500 font-extrabold'
+                : ''
+            }`}
+          >
+            Leads / Incomplete Searches
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveModule('gateways-apis')}
+            className={`hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer pb-0.5 ${
+              activeModule === 'gateways-apis'
+                ? 'text-slate-950 dark:text-amber-400 underline underline-offset-8 decoration-2 decoration-amber-500 font-extrabold'
+                : ''
+            }`}
+          >
+            WhatsApp API Settings
+          </button>
+          <button
+            type="button"
             onClick={() => setActiveModule('reports-analytics')}
             className={`hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer pb-0.5 ${
               activeModule === 'reports-analytics'
@@ -1830,12 +1913,27 @@ function AdminDashboard() {
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
+            onClick={() => void handleHeaderCreateWhatsAppTemplates()}
+            disabled={syncingTemplatesHeader}
+            className="px-3 py-2 text-xs font-extrabold text-white bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 rounded-xl transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 shadow-xs cursor-pointer"
+          >
+            <MessageSquare
+              className={`w-3.5 h-3.5 ${syncingTemplatesHeader ? 'animate-spin' : ''}`}
+            />
+            <span>
+              {syncingTemplatesHeader
+                ? 'Syncing 6 Templates...'
+                : 'Create / Sync All 6 WhatsApp Templates'}
+            </span>
+          </button>
+          <button
+            type="button"
             onClick={() => setShowSyncIncomingModal(true)}
             className="px-3 py-2 text-xs font-extrabold text-slate-900 dark:text-amber-300 bg-slate-200/85 dark:bg-slate-800 hover:bg-slate-300 border border-slate-300 dark:border-slate-700 rounded-xl transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 cursor-pointer"
           >
             <Smartphone className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-            <span className="hidden sm:inline">Sync Website / WhatsApp Ride</span>
-            <span className="sm:hidden">Sync Ride</span>
+            <span className="hidden xl:inline">Sync Website / WhatsApp Ride</span>
+            <span className="xl:hidden">Sync Ride</span>
           </button>
           <button
             type="button"
@@ -1920,6 +2018,24 @@ function AdminDashboard() {
                 </span>
                 <span className="font-mono font-extrabold tabular-nums px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-600 dark:text-amber-300">
                   {bookings.length}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveModule('abandoned-searches')}
+                className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+                  activeModule === 'abandoned-searches'
+                    ? 'bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 font-extrabold shadow-xs'
+                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                }`}
+              >
+                <span className="inline-flex items-center gap-2.5 whitespace-nowrap">
+                  <Search className="w-4 h-4" />
+                  <span>Leads / Incomplete Searches</span>
+                </span>
+                <span className="font-mono font-extrabold text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-700 dark:text-emerald-300">
+                  LEADS
                 </span>
               </button>
 
@@ -2072,9 +2188,9 @@ function AdminDashboard() {
               >
                 <span className="inline-flex items-center gap-2.5 whitespace-nowrap">
                   <Globe className="w-4 h-4" />
-                  <span>Gateways & APIs</span>
+                  <span>WhatsApp API Settings</span>
                 </span>
-                <span className="font-mono font-extrabold text-[10px]">LIVE</span>
+                <span className="font-mono font-extrabold text-[10px]">6 TPL</span>
               </button>
 
               <button
@@ -2224,6 +2340,8 @@ function AdminDashboard() {
                 [
                   ['overview-dashboard', 'Executive Dashboard'],
                   ['control-room', 'Bookings & Dispatch'],
+                  ['abandoned-searches', 'Leads / Incomplete Searches'],
+                  ['gateways-apis', 'WhatsApp API Settings'],
                   ['bill-generator', 'Tax Invoice Studio'],
                   ['driver-fleet', 'Chauffeurs (Admin)'],
                   ['vehicle-fleet', 'Commercial Vehicles'],
@@ -2232,7 +2350,6 @@ function AdminDashboard() {
                   ['support-desk', 'Support Desk'],
                   ['cms-portal', 'Website & App CMS'],
                   ['reports-analytics', 'Reports & Analytics'],
-                  ['gateways-apis', 'Gateways & APIs'],
                   ['security-apk', 'AAB / APK Files'],
                   ['billing-logs', 'GST Ledger'],
                 ] as const
@@ -2255,7 +2372,7 @@ function AdminDashboard() {
 
           {/* Toast feedback banner */}
           {toastMessage && (
-            <div className="p-3.5 bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 rounded-xl flex items-center justify-between text-xs shadow-lg font-extrabold border-l-4 border-l-amber-400 dark:border-l-slate-950">
+            <div className="p-3.5 bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 rounded-xl flex items-center justify-between text-xs shadow-lg font-extrabold border-2 border-amber-400 dark:border-slate-950">
               <span className="inline-flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 text-amber-400 dark:text-slate-950 shrink-0" />
                 <span>{toastMessage}</span>
@@ -2268,6 +2385,307 @@ function AdminDashboard() {
                 Dismiss
               </button>
             </div>
+          )}
+
+          {/* LIVE-MOTION TRAVELS & OUTSTATION FLEET OPERATIONS RADAR BANNER */}
+          <section className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 text-white border-2 border-slate-800 shadow-lg p-4 sm:p-5">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-center">
+              {/* Left Column (7 cols): Travels Command Identity, Live IST Clock & Quick Actions */}
+              <div className="lg:col-span-7 space-y-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="px-2.5 py-1 rounded-md text-[11px] font-mono font-extrabold bg-amber-500 text-slate-950 uppercase tracking-wider">
+                    SAFAR INDIA CABS • LIVE TRAVELS COMMAND
+                  </span>
+                  <span className="px-2.5 py-1 rounded-md text-[11px] font-mono font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
+                    IST {liveIstTime}
+                  </span>
+                  <a
+                    href="https://wa.me/919570571516"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-2.5 py-1 rounded-md text-[11px] font-mono font-extrabold bg-emerald-600 hover:bg-emerald-500 text-white transition-colors inline-flex items-center gap-1.5"
+                  >
+                    <MessageSquare className="w-3.5 h-3.5" />
+                    <span>Official WhatsApp: +91 9570571516</span>
+                  </a>
+                </div>
+
+                <div>
+                  <h2 className="text-lg sm:text-2xl font-extrabold font-display tracking-tight text-white">
+                    North India Outstation Travels & Chauffeur Dispatch Desk
+                  </h2>
+                  <p className="text-xs font-bold text-slate-300 mt-1">
+                    Live Highway Corridors: Delhi NCR ↔ Jaipur (NH-48) • Agra (Yamuna Expy) • Chandigarh & Manali (NH-44) • Haridwar & Rishikesh • IGI Airport T3
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSyncBookingDraft((p) => ({
+                        ...p,
+                        bookingId: generateUniqueBookingId(
+                          bookings.map((b) => b.bookingId)
+                        ),
+                      }));
+                      setShowSyncIncomingModal(true);
+                    }}
+                    className="px-3.5 py-2 rounded-xl text-xs font-extrabold bg-amber-500 hover:bg-amber-400 text-slate-950 transition-transform active:scale-95 inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+                  >
+                    <Plus className="w-4 h-4 stroke-[2.5]" />
+                    <span>+ Create New Live Booking</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleHeaderCreateWhatsAppTemplates()}
+                    disabled={syncingTemplatesHeader}
+                    className="px-3.5 py-2 rounded-xl text-xs font-extrabold bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white transition-colors inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+                  >
+                    <MessageSquare
+                      className={`w-3.5 h-3.5 ${syncingTemplatesHeader ? 'animate-spin' : ''}`}
+                    />
+                    <span>
+                      {syncingTemplatesHeader
+                        ? 'Syncing 6 Templates...'
+                        : 'Create / Sync All 6 WhatsApp Templates'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveModule('abandoned-searches')}
+                    className="px-3.5 py-2 rounded-xl text-xs font-extrabold bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Search className="w-3.5 h-3.5" />
+                    <span>Leads / Incomplete Searches</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleClearAllBookingsFreshStart()}
+                    disabled={seedingData}
+                    className="px-3.5 py-2 rounded-xl text-xs font-extrabold bg-slate-800 hover:bg-red-950/80 text-slate-200 hover:text-red-200 border border-slate-700 hover:border-red-700 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <XCircle className="w-3.5 h-3.5 text-red-400" />
+                    <span>Clear All Bookings (Fresh Start)</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Right Column (5 cols): Live-Motion SVG Highway Route & Moving Fleet Radar */}
+              <div className="lg:col-span-5 bg-slate-900/90 border border-slate-800 rounded-xl p-3.5 relative overflow-hidden">
+                <div className="flex items-center justify-between text-[11px] font-mono font-extrabold text-slate-300 mb-2">
+                  <span className="text-amber-400">
+                    LIVE HIGHWAY CORRIDOR RADAR
+                  </span>
+                  <span>
+                    {drivers.length} Chauffeurs • {vehicles.length} Cabs Ready
+                  </span>
+                </div>
+
+                {/* Animated SVG North India Highway Network */}
+                <div className="relative h-28 w-full rounded-lg bg-slate-950 border border-slate-800/90 overflow-hidden p-2">
+                  <svg
+                    viewBox="0 0 420 110"
+                    className="w-full h-full"
+                    aria-label="North India Live Highway Network"
+                  >
+                    {/* Subtle Background Grid */}
+                    <line
+                      x1="0"
+                      y1="28"
+                      x2="420"
+                      y2="28"
+                      stroke="#1e293b"
+                      strokeWidth="1"
+                    />
+                    <line
+                      x1="0"
+                      y1="56"
+                      x2="420"
+                      y2="56"
+                      stroke="#1e293b"
+                      strokeWidth="1"
+                    />
+                    <line
+                      x1="0"
+                      y1="84"
+                      x2="420"
+                      y2="84"
+                      stroke="#1e293b"
+                      strokeWidth="1"
+                    />
+
+                    {/* Base Highway Paths */}
+                    <path
+                      d="M 205 56 Q 125 82 45 92"
+                      fill="none"
+                      stroke="#334155"
+                      strokeWidth="2.5"
+                    />
+                    <path
+                      d="M 205 56 Q 155 24 80 18"
+                      fill="none"
+                      stroke="#334155"
+                      strokeWidth="2.5"
+                    />
+                    <path
+                      d="M 205 56 Q 285 30 365 20"
+                      fill="none"
+                      stroke="#334155"
+                      strokeWidth="2.5"
+                    />
+                    <path
+                      d="M 205 56 Q 285 78 370 90"
+                      fill="none"
+                      stroke="#334155"
+                      strokeWidth="2.5"
+                    />
+
+                    {/* Animated Flowing Highway Streams */}
+                    <path
+                      d="M 205 56 Q 125 82 45 92"
+                      fill="none"
+                      stroke="#f59e0b"
+                      strokeWidth="2.5"
+                      className="safar-highway-path"
+                    />
+                    <path
+                      d="M 205 56 Q 155 24 80 18"
+                      fill="none"
+                      stroke="#10b981"
+                      strokeWidth="2.5"
+                      className="safar-highway-path"
+                    />
+                    <path
+                      d="M 205 56 Q 285 30 365 20"
+                      fill="none"
+                      stroke="#38bdf8"
+                      strokeWidth="2.5"
+                      className="safar-highway-path"
+                    />
+                    <path
+                      d="M 205 56 Q 285 78 370 90"
+                      fill="none"
+                      stroke="#f59e0b"
+                      strokeWidth="2.5"
+                      className="safar-highway-path"
+                    />
+
+                    {/* City Hub Nodes */}
+                    <circle cx="205" cy="56" r="6" fill="#f59e0b" />
+                    <text
+                      x="205"
+                      y="43"
+                      textAnchor="middle"
+                      fill="#ffffff"
+                      fontSize="9"
+                      fontWeight="800"
+                      fontFamily="monospace"
+                    >
+                      DELHI NCR HUB
+                    </text>
+
+                    <circle cx="45" cy="92" r="4.5" fill="#fbbf24" />
+                    <text
+                      x="48"
+                      y="82"
+                      fill="#cbd5e1"
+                      fontSize="8.5"
+                      fontWeight="700"
+                      fontFamily="monospace"
+                    >
+                      JAIPUR
+                    </text>
+
+                    <circle cx="80" cy="18" r="4.5" fill="#34d399" />
+                    <text
+                      x="85"
+                      y="32"
+                      fill="#cbd5e1"
+                      fontSize="8.5"
+                      fontWeight="700"
+                      fontFamily="monospace"
+                    >
+                      CHANDIGARH • MANALI
+                    </text>
+
+                    <circle cx="365" cy="20" r="4.5" fill="#38bdf8" />
+                    <text
+                      x="305"
+                      y="15"
+                      fill="#cbd5e1"
+                      fontSize="8.5"
+                      fontWeight="700"
+                      fontFamily="monospace"
+                    >
+                      HARIDWAR • UK
+                    </text>
+
+                    <circle cx="370" cy="90" r="4.5" fill="#fbbf24" />
+                    <text
+                      x="315"
+                      y="102"
+                      fill="#cbd5e1"
+                      fontSize="8.5"
+                      fontWeight="700"
+                      fontFamily="monospace"
+                    >
+                      AGRA • LUCKNOW
+                    </text>
+                  </svg>
+
+                  {/* Live Moving Cab Badges (Compositor transform motion) */}
+                  <div className="safar-cab-glide-a absolute left-24 bottom-4 px-2 py-0.5 rounded bg-amber-500/95 text-slate-950 font-mono font-extrabold text-[10px] shadow-xs flex items-center gap-1">
+                    <Car className="w-3 h-3" />
+                    <span>NH-48 Sedan</span>
+                  </div>
+                  <div className="safar-cab-glide-b absolute right-20 top-3 px-2 py-0.5 rounded bg-emerald-500/95 text-slate-950 font-mono font-extrabold text-[10px] shadow-xs flex items-center gap-1">
+                    <Car className="w-3 h-3" />
+                    <span>Crysta SUV</span>
+                  </div>
+                  <div className="safar-cab-glide-c absolute right-24 bottom-4 px-2 py-0.5 rounded bg-sky-400/95 text-slate-950 font-mono font-extrabold text-[10px] shadow-xs flex items-center gap-1">
+                    <Car className="w-3 h-3" />
+                    <span>Yamuna Expy</span>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between text-[11px] font-mono font-bold text-slate-400 mt-2">
+                  <span>Supabase Stream: {bookings.length} Active Trips</span>
+                  <span className="text-emerald-400">
+                    WhatsApp Alert: +91 9570571516
+                  </span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* LIVE WHATSAPP-SERVICE EDGE FUNCTION JSON VERIFICATION BOX */}
+          {liveEdgeFunctionJson && (
+            <section className="rounded-2xl bg-slate-950 text-emerald-300 border-2 border-emerald-500/50 p-4 shadow-lg space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="px-2 py-0.5 rounded text-[11px] font-mono font-extrabold bg-emerald-500 text-slate-950">
+                    whatsapp-service • {liveEdgeFunctionJson.action}
+                  </span>
+                  <span className="text-xs font-mono font-extrabold text-white">
+                    {liveEdgeFunctionJson.title}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setLiveEdgeFunctionJson(null)}
+                  className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-extrabold text-slate-200 cursor-pointer"
+                >
+                  Close JSON Response
+                </button>
+              </div>
+              <pre className="p-3 rounded-xl bg-slate-900/95 border border-slate-800 text-xs font-mono text-emerald-300 overflow-x-auto max-h-72 whitespace-pre-wrap">
+                {JSON.stringify(liveEdgeFunctionJson.response, null, 2)}
+              </pre>
+            </section>
           )}
 
           {/* 5 Bold Executive Summary Metric Cards — Premium Light + Silver Surface */}
@@ -2446,6 +2864,22 @@ function AdminDashboard() {
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
+                    onClick={() => setActiveModule('abandoned-searches')}
+                    className="px-3 py-2 text-xs font-extrabold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <Search className="w-3.5 h-3.5" />
+                    <span>Incomplete Searches (Leads)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveModule('gateways-apis')}
+                    className="px-3 py-2 text-xs font-extrabold text-slate-900 dark:text-emerald-300 bg-emerald-500/15 border-2 border-emerald-500/40 hover:bg-emerald-500/25 rounded-xl inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <MessageSquare className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                    <span>WhatsApp API Settings (6 Templates)</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => setActiveModule('bill-generator')}
                     className="px-3 py-2 text-xs font-extrabold text-slate-900 dark:text-amber-300 bg-slate-200/80 dark:bg-amber-500/15 border-2 border-slate-300 dark:border-amber-500/40 hover:bg-slate-300/80 rounded-xl inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                   >
@@ -2579,41 +3013,74 @@ function AdminDashboard() {
                   ))}
                 </div>
               ) : filteredBookings.length === 0 ? (
-                <div className="bg-white dark:bg-slate-900 border-2 border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center space-y-3">
-                  <Database className="w-8 h-8 text-slate-400 mx-auto" />
-                  <div className="text-sm font-extrabold text-slate-900 dark:text-slate-100">
-                    No customer bookings match your current filter
+                <div className="bg-gradient-to-br from-white via-slate-50 to-slate-100 dark:from-slate-900 dark:via-slate-950 dark:to-slate-900 border-2 border-slate-300 dark:border-slate-800 rounded-2xl p-8 sm:p-10 text-center space-y-4 shadow-xs">
+                  <div className="w-12 h-12 rounded-2xl bg-amber-500/15 border-2 border-amber-500/40 text-amber-600 dark:text-amber-400 flex items-center justify-center mx-auto">
+                    <Car className="w-6 h-6" />
                   </div>
-                  <p className="text-xs font-medium text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-                    Live bookings placed by customers via the SafarIndiaCabs Android App or Website will automatically appear here in real time.
-                  </p>
-                  <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+                  <div className="space-y-1.5">
+                    <div className="inline-flex items-center gap-2 px-3 py-1 rounded-md bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 border border-emerald-500/30 text-[11px] font-mono font-extrabold">
+                      <span>FRESH START READY • 0 OLD BOOKINGS</span>
+                    </div>
+                    <h3 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-slate-100 font-display">
+                      {bookings.length === 0
+                        ? 'All Old Bookings Cleared — Ready for New Live Travels Bookings'
+                        : 'No customer bookings match your current filter'}
+                    </h3>
+                    <p className="text-xs font-bold text-slate-600 dark:text-slate-400 max-w-lg mx-auto">
+                      Every new cab booking from{' '}
+                      <strong className="text-slate-900 dark:text-white">
+                        safarindiacabs.com
+                      </strong>{' '}
+                      or your Admin Dispatch Desk will sync here live via Supabase (
+                      <code>public.bookings</code>) with automated WhatsApp alerts connected to{' '}
+                      <strong className="font-mono text-emerald-700 dark:text-emerald-400">
+                        +91 9570571516
+                      </strong>
+                      .
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
                     <button
                       type="button"
                       onClick={() => {
-                        setSearchQuery('');
-                        setPickupDateFilter('');
-                        setStatusFilter('All');
-                        setCategoryFilter('All');
+                        setSyncBookingDraft((p) => ({
+                          ...p,
+                          bookingId: generateUniqueBookingId(
+                            bookings.map((b) => b.bookingId)
+                          ),
+                        }));
+                        setShowSyncIncomingModal(true);
                       }}
-                      className="px-4 py-2 text-xs font-extrabold text-slate-800 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 rounded-xl cursor-pointer"
+                      className="px-4 py-2.5 text-xs font-extrabold text-slate-950 bg-amber-500 hover:bg-amber-400 rounded-xl inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
                     >
-                      Reset All Filters
+                      <Plus className="w-4 h-4 stroke-[2.5]" />
+                      <span>+ Create First Live Booking</span>
                     </button>
                     <button
                       type="button"
                       onClick={handleSeedInitialOperationsData}
-                      className="px-4 py-2 text-xs font-extrabold text-slate-950 bg-amber-500 hover:bg-amber-400 rounded-xl cursor-pointer"
+                      className="px-4 py-2.5 text-xs font-extrabold text-white bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
                     >
-                      Sync Live Bookings
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>Check Supabase Live Bookings</span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => setShowSyncIncomingModal(true)}
-                      className="px-4 py-2 text-xs font-extrabold text-white bg-slate-900 hover:bg-slate-800 rounded-xl cursor-pointer"
-                    >
-                      Sync Incoming Website / WhatsApp Booking
-                    </button>
+                    {(searchQuery ||
+                      pickupDateFilter ||
+                      statusFilter !== 'All' ||
+                      categoryFilter !== 'All') && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSearchQuery('');
+                          setPickupDateFilter('');
+                          setStatusFilter('All');
+                          setCategoryFilter('All');
+                        }}
+                        className="px-4 py-2.5 text-xs font-extrabold text-slate-800 dark:text-slate-200 bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 rounded-xl cursor-pointer"
+                      >
+                        Reset All Filters
+                      </button>
+                    )}
                   </div>
                 </div>
               ) : (
@@ -2634,19 +3101,20 @@ function AdminDashboard() {
                             <div>
                               <div className="flex items-center gap-2">
                                 <span className="font-mono font-extrabold text-base text-slate-900 dark:text-white">
-                                  {booking.bookingId}
+                                  {booking.bookingCode || booking.bookingId}
                                 </span>
                                 <span className="px-2 py-0.5 rounded-md text-[11px] font-extrabold bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-amber-300">
-                                  {booking.vehicleCategory}
+                                  {booking.vehicleTypeRaw || booking.vehicleCategory}
                                 </span>
                               </div>
                               <div className="text-xs font-mono font-bold text-slate-600 dark:text-slate-400 mt-0.5">
-                                {booking.pickupDate} · {booking.pickupTime}
+                                {booking.pickupDatetime ||
+                                  `${booking.pickupDate} · ${booking.pickupTime}`}
                               </div>
                             </div>
 
                             <span
-                              className={`px-2.5 py-1 rounded-lg text-xs font-extrabold ${
+                              className={`px-2.5 py-1 rounded-lg text-xs font-mono font-extrabold ${
                                 booking.status === 'Completed'
                                   ? 'bg-emerald-100 text-emerald-900 dark:bg-emerald-950/70 dark:text-emerald-300'
                                   : booking.status === 'Driver Allotted' ||
@@ -2658,7 +3126,13 @@ function AdminDashboard() {
                                       : 'bg-amber-100 text-amber-900 dark:bg-amber-950/70 dark:text-amber-300'
                               }`}
                             >
-                              {booking.status}
+                              {booking.rawStatus ||
+                                (booking.status === 'Completed'
+                                  ? 'COMPLETED'
+                                  : booking.status === 'Driver Allotted' ||
+                                      booking.status === 'Active'
+                                    ? 'DRIVER_ASSIGNED'
+                                    : 'CONFIRMED')}
                             </span>
                           </div>
 
@@ -2726,9 +3200,7 @@ function AdminDashboard() {
                               className="flex-1 py-2 px-3 bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                             >
                               <UserPlus className="w-3.5 h-3.5" />
-                              <span>
-                                {hasDriver ? 'Reassign Driver' : 'Assign Driver'}
-                              </span>
+                              <span>Assign / Update Driver</span>
                             </button>
 
                             <button
@@ -2853,10 +3325,11 @@ function AdminDashboard() {
                               >
                                 <td className="py-4 px-4 align-top">
                                   <div className="font-mono font-extrabold text-slate-900 dark:text-white text-sm">
-                                    {booking.bookingId}
+                                    {booking.bookingCode || booking.bookingId}
                                   </div>
                                   <div className="font-mono font-bold text-slate-600 dark:text-slate-400 mt-0.5">
-                                    {booking.pickupDate} · {booking.pickupTime}
+                                    {booking.pickupDatetime ||
+                                      `${booking.pickupDate} · ${booking.pickupTime}`}
                                   </div>
                                   <button
                                     type="button"
@@ -2887,7 +3360,9 @@ function AdminDashboard() {
                                     {booking.pickupCity} → {booking.dropCity}
                                   </div>
                                   <div className="font-bold text-amber-700 dark:text-amber-400 mt-0.5">
-                                    {booking.vehicleCategory} · {booking.tripType}
+                                    {booking.vehicleTypeRaw ||
+                                      booking.vehicleCategory}{' '}
+                                    · {booking.tripType}
                                   </div>
                                   <div className="font-mono font-bold text-slate-600 dark:text-slate-400 mt-0.5">
                                     {booking.distanceKm} KM · {booking.tripDays}d
@@ -2913,9 +3388,10 @@ function AdminDashboard() {
                                         onClick={() =>
                                           setAssignDriverTarget(booking)
                                         }
-                                        className="font-bold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white underline mt-1 cursor-pointer"
+                                        className="px-2.5 py-1 mt-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-amber-500 hover:text-slate-950 font-extrabold text-slate-800 dark:text-slate-200 inline-flex items-center gap-1 cursor-pointer transition-colors"
                                       >
-                                        Reassign Driver & Vehicle
+                                        <UserPlus className="w-3 h-3" />
+                                        <span>Assign / Update Driver</span>
                                       </button>
                                     </div>
                                   ) : (
@@ -2931,7 +3407,7 @@ function AdminDashboard() {
                                         className="px-3 py-1.5 bg-slate-900 dark:bg-amber-500 hover:bg-slate-800 dark:hover:bg-amber-400 text-white dark:text-slate-950 rounded-lg font-extrabold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
                                       >
                                         <UserPlus className="w-3.5 h-3.5" />
-                                        <span>Assign Driver & Vehicle</span>
+                                        <span>Assign / Update Driver</span>
                                       </button>
                                     </div>
                                   )}
@@ -2992,21 +3468,34 @@ function AdminDashboard() {
                                 </td>
 
                                 <td className="py-4 px-4 align-top">
-                                  <span
-                                    className={`inline-block px-2.5 py-1 rounded-lg font-extrabold ${
-                                      booking.status === 'Completed'
-                                        ? 'bg-emerald-100 text-emerald-900 dark:bg-emerald-950/70 dark:text-emerald-300'
-                                        : booking.status === 'Driver Allotted' ||
-                                            booking.status === 'Active' ||
-                                            booking.status === 'Confirmed'
-                                          ? 'bg-blue-100 text-blue-900 dark:bg-blue-950/70 dark:text-blue-300'
-                                          : booking.status === 'Cancelled'
-                                            ? 'bg-red-100 text-red-900 dark:bg-red-950/70 dark:text-red-300'
-                                            : 'bg-amber-100 text-amber-900 dark:bg-amber-950/70 dark:text-amber-300'
-                                    }`}
-                                  >
-                                    {booking.status}
-                                  </span>
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span
+                                      className={`inline-block px-2.5 py-1 rounded-lg font-mono font-extrabold text-[11px] ${
+                                        booking.status === 'Completed'
+                                          ? 'bg-emerald-100 text-emerald-900 dark:bg-emerald-950/70 dark:text-emerald-300'
+                                          : booking.status === 'Driver Allotted' ||
+                                              booking.status === 'Active'
+                                            ? 'bg-blue-100 text-blue-900 dark:bg-blue-950/70 dark:text-blue-300'
+                                            : booking.status === 'Cancelled'
+                                              ? 'bg-red-100 text-red-900 dark:bg-red-950/70 dark:text-red-300'
+                                              : 'bg-amber-100 text-amber-900 dark:bg-amber-950/70 dark:text-amber-300'
+                                      }`}
+                                    >
+                                      {booking.rawStatus ||
+                                        (booking.status === 'Completed'
+                                          ? 'COMPLETED'
+                                          : booking.status ===
+                                                'Driver Allotted' ||
+                                              booking.status === 'Active'
+                                            ? 'DRIVER_ASSIGNED'
+                                            : booking.status === 'Cancelled'
+                                              ? 'CANCELLED'
+                                              : 'CONFIRMED')}
+                                    </span>
+                                    <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                                      ({booking.status})
+                                    </span>
+                                  </div>
                                   {/* 1-Click Status Progression Bar: Pending -> Driver Allotted -> Active -> Completed -> Cancelled */}
                                   <div className="flex flex-wrap items-center gap-1 mt-1.5 max-w-[210px]">
                                     {(
@@ -3601,8 +4090,8 @@ function AdminDashboard() {
                         className="px-2.5 py-1.5 text-xs font-mono font-bold bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
                       />
                       <a
-                        href={`https://wa.me/${simQuotePhone.replace(/\D/g, '') || '917710080992'}?text=${encodeURIComponent(
-                          `*SAFAR INDIA CABS - OFFICIAL FARE PROPOSAL*\n*GSTIN:* ${OFFICIAL_GSTIN}\n--------------------------------\n*Route:* ${simQuoteRoute}\n*Cab Class:* ${simulatedQuote.plan.vehicleCategory} (${simulatedQuote.plan.sampleModels})\n*Trip Type:* ${simTripMode === 'round' ? 'Round-Trip Outstation' : 'One-Way Outstation'}\n*Billable Distance:* ${simulatedQuote.billableKm} KM (${simDays} Day(s))\n--------------------------------\n*All-Inclusive GST Fare:* ${formatINR(simulatedQuote.total)}\n*20% Advance to Confirm:* ${formatINR(Math.round(simulatedQuote.total * 0.2))}\n--------------------------------\nBook instantly with Aman Mishra (+91 7710080992) · SafarIndiaCabs`
+                        href={`https://wa.me/${simQuotePhone.replace(/\D/g, '') || '919570571516'}?text=${encodeURIComponent(
+                          `*SAFAR INDIA CABS - OFFICIAL FARE PROPOSAL*\n*GSTIN:* ${OFFICIAL_GSTIN}\n--------------------------------\n*Route:* ${simQuoteRoute}\n*Cab Class:* ${simulatedQuote.plan.vehicleCategory} (${simulatedQuote.plan.sampleModels})\n*Trip Type:* ${simTripMode === 'round' ? 'Round-Trip Outstation' : 'One-Way Outstation'}\n*Billable Distance:* ${simulatedQuote.billableKm} KM (${simDays} Day(s))\n--------------------------------\n*All-Inclusive GST Fare:* ${formatINR(simulatedQuote.total)}\n*20% Advance to Confirm:* ${formatINR(Math.round(simulatedQuote.total * 0.2))}\n--------------------------------\nBook instantly with Aman Mishra (+91 9570571516) · SafarIndiaCabs`
                         )}`}
                         target="_blank"
                         rel="noopener noreferrer"
@@ -3939,7 +4428,12 @@ function AdminDashboard() {
             />
           )}
 
-          {/* TAB 6: GATEWAYS & APIS TAB */}
+          {/* TAB 1B: INCOMPLETE SEARCHES (LEADS) — ABANDONED RIDE SEARCHES RECOVERY */}
+          {activeModule === 'abandoned-searches' && (
+            <AbandonedRideSearchesModule onShowToast={showToast} />
+          )}
+
+          {/* TAB 6: GATEWAYS & APIS TAB (+ WHATSAPP API SETTINGS) */}
           {activeModule === 'gateways-apis' && (
             <GatewaysAndApisModule onShowToast={showToast} />
           )}
@@ -4175,7 +4669,7 @@ function AdminDashboard() {
               </span>
             </div>
             <div className="font-mono font-extrabold text-slate-900 dark:text-amber-400 text-center sm:text-right">
-              Proprietor: Aman Mishra · GSTIN: {OFFICIAL_GSTIN} · SAC: 996412 · Helpline: +91 7710080992 · H NO 143 STREET 4 JHARODA MAJRA NORTH DELHI BURARI 110084
+              Proprietor: Aman Mishra · GSTIN: {OFFICIAL_GSTIN} · SAC: 996412 · Helpline & WhatsApp: +91 9570571516 · H NO 143 STREET 4 JHARODA MAJRA NORTH DELHI BURARI 110084
             </div>
           </footer>
         </main>
@@ -4253,6 +4747,14 @@ function AdminDashboard() {
           allBookings={bookings}
           onClose={() => setAssignDriverTarget(null)}
           onSave={handleAssignDriver}
+          onWhatsAppResponse={(responseJson) =>
+            setLiveEdgeFunctionJson({
+              action: 'DRIVER_ASSIGNED',
+              title:
+                "supabase.functions.invoke('whatsapp-service', { body: { action: 'DRIVER_ASSIGNED', payload: updatedBookingObject } })",
+              response: responseJson,
+            })
+          }
         />
       )}
 
