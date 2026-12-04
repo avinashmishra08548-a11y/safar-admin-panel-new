@@ -1,15 +1,11 @@
 import { createClient } from '@supabase/supabase-js';
 
 export const SUPABASE_URL =
-  (typeof import.meta !== 'undefined' &&
-    (import.meta.env?.VITE_SUPABASE_URL ||
-      import.meta.env?.NEXT_PUBLIC_SUPABASE_URL)) ||
+  import.meta.env.VITE_SUPABASE_URL ||
   'https://tuexsdplewvxswreuuwh.supabase.co';
 
 export const SUPABASE_ANON_KEY =
-  (typeof import.meta !== 'undefined' &&
-    (import.meta.env?.VITE_SUPABASE_ANON_KEY ||
-      import.meta.env?.NEXT_PUBLIC_SUPABASE_ANON_KEY)) ||
+  import.meta.env.VITE_SUPABASE_ANON_KEY ||
   'sb_publishable_0dYn7sx6S1bkH7ghAGXQmw_01k-y3Uw';
 
 export const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {

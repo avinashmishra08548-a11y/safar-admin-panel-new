@@ -1777,7 +1777,7 @@ function AdminDashboard() {
       setLiveEdgeFunctionJson({
         action: 'CREATE_TEMPLATES',
         title:
-          "supabase.functions.invoke('whatsapp-service', { body: { action: 'CREATE_TEMPLATES', payload: {} } })",
+          "supabase.functions.invoke('whatsapp-service', { body: { action: 'CREATE_TEMPLATES' } })",
         response: result.raw_payload ?? result,
       });
       showToast(
@@ -1787,7 +1787,7 @@ function AdminDashboard() {
       setLiveEdgeFunctionJson({
         action: 'CREATE_TEMPLATES',
         title:
-          "supabase.functions.invoke('whatsapp-service', { body: { action: 'CREATE_TEMPLATES', payload: {} } }) — Error",
+          "supabase.functions.invoke('whatsapp-service', { body: { action: 'CREATE_TEMPLATES' } }) — Error",
         response: {
           error:
             err instanceof Error

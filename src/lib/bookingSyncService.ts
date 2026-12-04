@@ -1024,8 +1024,8 @@ export const SAFAR_6_WHATSAPP_TEMPLATE_SPECS: Array<{
 ];
 
 /**
- * Invokes the Supabase Edge Function `create-whatsapp-templates` to create/sync all 6
- * Meta WhatsApp Cloud API templates (`en`) with sample values and returns live JSON status.
+ * Invokes the Supabase Edge Function `whatsapp-service` in a single request with
+ * `{ body: { action: 'CREATE_TEMPLATES' } }` to create/sync all 6 Meta WhatsApp Cloud API templates (`en`).
  */
 export async function invokeCreateWhatsAppTemplates(): Promise<WhatsAppTemplatesSyncResponse> {
   const nowIso = new Date().toISOString();
@@ -1035,7 +1035,6 @@ export async function invokeCreateWhatsAppTemplates(): Promise<WhatsAppTemplates
       {
         body: {
           action: 'CREATE_TEMPLATES',
-          payload: {},
         },
       }
     );
