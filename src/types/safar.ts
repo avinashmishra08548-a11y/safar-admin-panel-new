@@ -1,4 +1,8 @@
-import { Timestamp } from 'firebase/firestore';
+export interface Timestamp {
+  seconds?: number;
+  nanoseconds?: number;
+  toMillis?: () => number;
+}
 
 export type VehicleCategory = 'Hatchback' | 'Sedan' | 'SUV' | 'Innova Crysta';
 export type TariffCategoryId = 'hatchback' | 'sedan' | 'suv' | 'innova_crysta';

@@ -10,23 +10,7 @@ import {
   sendEmailVerification,
   User,
 } from 'firebase/auth';
-import {
-  collection,
-  doc,
-  setDoc,
-  updateDoc,
-  deleteDoc,
-  onSnapshot,
-  query,
-  where,
-  serverTimestamp,
-} from 'firebase/firestore';
-import {
-  auth,
-  db,
-  OperationType,
-  handleFirestoreError,
-} from './lib/firebase';
+import { auth } from './lib/firebase';
 import {
   Booking,
   BookingStatus,
@@ -292,22 +276,56 @@ function loadInitialSupportTickets(): SupportTicket[] {
 }
 
 /**
- * Logs structured FirestoreErrorInfo for debugging without crashing optimistic UI updates.
+ * Smooth number count-up component using cubic-out easing for KPI metrics
  */
-function logFirestoreSyncWarning(
-  error: unknown,
-  operationType: OperationType,
-  path: string | null
-) {
-  if (!auth.currentUser || !auth.currentUser.emailVerified) {
-    return;
-  }
-  try {
-    handleFirestoreError(error, operationType, path);
-  } catch {
-    // handleFirestoreError logs via console.error before throwing; swallow throw so optimistic state remains live
-  }
+function AnimatedMetricValue({
+  value,
+  isCurrency = false,
+  suffix = '',
+}: {
+  value: number;
+  isCurrency?: boolean;
+  suffix?: string;
+}) {
+  const [displayVal, setDisplayVal] = useState<number>(value);
+
+  useEffect(() => {
+    let startVal = displayVal;
+    const targetVal = Number(value) || 0;
+    if (startVal === targetVal) return;
+
+    const duration = 520;
+    const startTime = performance.now();
+    let rafId = 0;
+
+    const tick = (now: number) => {
+      const elapsed = now - startTime;
+      const progress = Math.min(1, elapsed / duration);
+      const eased = 1 - Math.pow(1 - progress, 3);
+      const next = Math.round(startVal + (targetVal - startVal) * eased);
+      setDisplayVal(next);
+      if (progress < 1) {
+        rafId = requestAnimationFrame(tick);
+      } else {
+        startVal = targetVal;
+      }
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [value]);
+
+  return (
+    <span>
+      {isCurrency ? formatINR(displayVal) : displayVal}
+      {suffix}
+    </span>
+  );
 }
+
+/**
+ * Bookings and real-time operations are backed by Supabase (`public.bookings` & `public.ride_searches`).
+ */
 
 function AdminDashboard() {
   const [user, setUser] = useState<User | null>(null);
@@ -580,84 +598,8 @@ function AdminDashboard() {
       },
     });
 
-    let unsubTariffs: (() => void) | null = null;
-    let unsubDrivers: (() => void) | null = null;
-
-    if (isFirebaseVerifiedSession && user) {
-      const isBootstrappedAdmin =
-        Boolean(user.email) &&
-        [
-          'avinashmishra08548@gmail.com',
-          'safarindiacabs01@gmail.com',
-          'Safarindiacabs01@gmail.com',
-        ].includes(user.email!);
-
-      const tariffsQuery = isBootstrappedAdmin
-        ? collection(db, 'tariffs')
-        : query(collection(db, 'tariffs'), where('createdBy', '==', user.uid));
-
-      unsubTariffs = onSnapshot(
-        tariffsQuery,
-        (snapshot) => {
-          if (!snapshot.empty) {
-            const list: TariffPlan[] = [];
-            snapshot.forEach((docSnap) => {
-              list.push(docSnap.data() as TariffPlan);
-            });
-            const order: Record<string, number> = {
-              hatchback: 1,
-              sedan: 2,
-              suv: 3,
-              innova_crysta: 4,
-            };
-            list.sort(
-              (a, b) => (order[a.categoryId] || 9) - (order[b.categoryId] || 9)
-            );
-            setTariffs(list);
-            localStorage.setItem('safar_local_tariffs', JSON.stringify(list));
-
-            const drafts: Record<string, TariffPlan> = {};
-            list.forEach((t) => {
-              drafts[t.categoryId] = { ...t };
-            });
-            setTariffDrafts(drafts);
-          }
-        },
-        (error) => {
-          logFirestoreSyncWarning(error, OperationType.LIST, 'tariffs');
-        }
-      );
-
-      const driversQuery = isBootstrappedAdmin
-        ? collection(db, 'drivers')
-        : query(collection(db, 'drivers'), where('createdBy', '==', user.uid));
-
-      unsubDrivers = onSnapshot(
-        driversQuery,
-        (snapshot) => {
-          const list: FleetDriver[] = [];
-          snapshot.forEach((docSnap) => {
-            const data = docSnap.data() as FleetDriver;
-            if (isSampleDemoDriver(data)) {
-              deleteDoc(doc(db, 'drivers', data.driverId)).catch(() => {});
-            } else {
-              list.push(data);
-            }
-          });
-          list.sort((a, b) => a.driverId.localeCompare(b.driverId));
-          setDrivers(list);
-          localStorage.setItem('safar_local_drivers', JSON.stringify(list));
-        },
-        (error) => {
-          logFirestoreSyncWarning(error, OperationType.LIST, 'drivers');
-        }
-      );
-    }
-
     return () => {
       unsubRealtimeBookings();
-      if (unsubTariffs) unsubTariffs();
-      if (unsubDrivers) unsubDrivers();
     };
   }, [authReady, user, isFirebaseVerifiedSession, directOperatorEmail]);
 
@@ -1071,43 +1013,6 @@ function AdminDashboard() {
       showToast(
         `Published updated ${draft.vehicleCategory} outstation tariff to safarindiacabs.com.`
       );
-
-      if (isFirebaseVerifiedSession && user) {
-        const path = `tariffs/${categoryId}`;
-        try {
-          await updateDoc(doc(db, 'tariffs', categoryId), {
-            sampleModels: sanitizeString(
-              draft.sampleModels,
-              BLUEPRINT_CONSTRAINTS.MAX_SAMPLE_MODELS
-            ),
-            seatingCapacity: clampNumber(draft.seatingCapacity, 2, 20),
-            baseRatePerKm: clampNumber(draft.baseRatePerKm, 5, 500),
-            oneWayRatePerKm: clampNumber(draft.oneWayRatePerKm, 5, 500),
-            minKmPerDay: clampNumber(draft.minKmPerDay, 50, 1000),
-            driverAllowancePerDay: clampNumber(
-              draft.driverAllowancePerDay,
-              0,
-              10000
-            ),
-            nightChargeDefault: clampNumber(
-              draft.nightChargeDefault,
-              0,
-              10000
-            ),
-            stateTaxDefault: clampNumber(draft.stateTaxDefault, 0, 50000),
-            gstPercentage: clampNumber(draft.gstPercentage, 0, 28),
-            marketDiscountEnabled: Boolean(draft.marketDiscountEnabled),
-            marketDiscountAmount: clampNumber(
-              draft.marketDiscountAmount,
-              0,
-              10000
-            ),
-            updatedAt: serverTimestamp(),
-          });
-        } catch (err) {
-          logFirestoreSyncWarning(err, OperationType.UPDATE, path);
-        }
-      }
     } finally {
       setSavingTariffId(null);
     }
@@ -1138,30 +1043,6 @@ function AdminDashboard() {
           ? `Competitive Market Price Discount (${formatINR(clampedDiscount)}) enabled across all vehicle categories.`
           : 'Competitive Market Price Discount disabled across all vehicle categories.'
       );
-
-      if (isFirebaseVerifiedSession && user) {
-        for (const t of tariffs) {
-          const path = `tariffs/${t.categoryId}`;
-          try {
-            await updateDoc(doc(db, 'tariffs', t.categoryId), {
-              sampleModels: t.sampleModels,
-              seatingCapacity: t.seatingCapacity,
-              baseRatePerKm: t.baseRatePerKm,
-              oneWayRatePerKm: t.oneWayRatePerKm,
-              minKmPerDay: t.minKmPerDay,
-              driverAllowancePerDay: t.driverAllowancePerDay,
-              nightChargeDefault: t.nightChargeDefault,
-              stateTaxDefault: t.stateTaxDefault,
-              gstPercentage: t.gstPercentage,
-              marketDiscountEnabled: enabled,
-              marketDiscountAmount: clampedDiscount,
-              updatedAt: serverTimestamp(),
-            });
-          } catch (err) {
-            logFirestoreSyncWarning(err, OperationType.UPDATE, path);
-          }
-        }
-      }
     } finally {
       setGlobalDiscountToggleBusy(false);
     }
@@ -1186,36 +1067,14 @@ function AdminDashboard() {
     showToast(
       `Onboarded chauffeur ${newDriver.driverName} (${newDriver.vehicleNumber}).`
     );
-
-    if (isFirebaseVerifiedSession && user) {
-      const path = `drivers/${newDriver.driverId}`;
-      try {
-        await setDoc(doc(db, 'drivers', newDriver.driverId), {
-          ...newDriver,
-          createdBy: user.uid,
-          updatedAt: serverTimestamp(),
-        });
-      } catch (err) {
-        logFirestoreSyncWarning(err, OperationType.CREATE, path);
-      }
-    }
   };
 
-  // Delete a Driver from Fleet Directory & Firestore
+  // Delete a Driver from Fleet Directory
   const handleDeleteDriver = async (driverId: string) => {
     const updated = drivers.filter((d) => d.driverId !== driverId);
     setDrivers(updated);
     localStorage.setItem('safar_local_drivers', JSON.stringify(updated));
     showToast(`Removed chauffeur ${driverId} from Fleet Directory.`);
-
-    if (isFirebaseVerifiedSession && user) {
-      const path = `drivers/${driverId}`;
-      try {
-        await deleteDoc(doc(db, 'drivers', driverId));
-      } catch (err) {
-        logFirestoreSyncWarning(err, OperationType.DELETE, path);
-      }
-    }
   };
 
   // Verify Driver Documents / KYC
@@ -1233,33 +1092,6 @@ function AdminDashboard() {
     setDrivers(updated);
     localStorage.setItem('safar_local_drivers', JSON.stringify(updated));
     showToast(`Verified commercial DL, RC & Insurance for ${drv.driverName}.`);
-
-    if (isFirebaseVerifiedSession && user) {
-      const path = `drivers/${drv.driverId}`;
-      try {
-        await updateDoc(doc(db, 'drivers', drv.driverId), {
-          driverName: drv.driverName,
-          driverPhone: drv.driverPhone,
-          vehicleNumber: drv.vehicleNumber,
-          vehicleModel: drv.vehicleModel,
-          vehicleCategory: drv.vehicleCategory,
-          homeBaseCity: drv.homeBaseCity,
-          dutyStatus: drv.dutyStatus,
-          kycStatus: 'Verified',
-          dlNumber: drv.dlNumber,
-          rcVerified: true,
-          insuranceVerified: true,
-          rating: drv.rating,
-          completedTrips: drv.completedTrips,
-          totalEarnings: drv.totalEarnings,
-          commissionDeducted: drv.commissionDeducted,
-          pendingPayout: drv.pendingPayout,
-          updatedAt: serverTimestamp(),
-        });
-      } catch (err) {
-        logFirestoreSyncWarning(err, OperationType.UPDATE, path);
-      }
-    }
   };
 
   // Toggle Driver Duty Status
@@ -1274,33 +1106,6 @@ function AdminDashboard() {
     setDrivers(updated);
     localStorage.setItem('safar_local_drivers', JSON.stringify(updated));
     showToast(`${drv.driverName} duty status updated to ${nextDuty}.`);
-
-    if (isFirebaseVerifiedSession && user) {
-      const path = `drivers/${drv.driverId}`;
-      try {
-        await updateDoc(doc(db, 'drivers', drv.driverId), {
-          driverName: drv.driverName,
-          driverPhone: drv.driverPhone,
-          vehicleNumber: drv.vehicleNumber,
-          vehicleModel: drv.vehicleModel,
-          vehicleCategory: drv.vehicleCategory,
-          homeBaseCity: drv.homeBaseCity,
-          dutyStatus: nextDuty,
-          kycStatus: drv.kycStatus,
-          dlNumber: drv.dlNumber,
-          rcVerified: drv.rcVerified,
-          insuranceVerified: drv.insuranceVerified,
-          rating: drv.rating,
-          completedTrips: drv.completedTrips,
-          totalEarnings: drv.totalEarnings,
-          commissionDeducted: drv.commissionDeducted,
-          pendingPayout: drv.pendingPayout,
-          updatedAt: serverTimestamp(),
-        });
-      } catch (err) {
-        logFirestoreSyncWarning(err, OperationType.UPDATE, path);
-      }
-    }
   };
 
   // Settle Driver Pending Payout
@@ -1316,33 +1121,6 @@ function AdminDashboard() {
     showToast(
       `Settled payout of ${formatINR(settledAmount)} to ${drv.driverName} via IMPS/UPI.`
     );
-
-    if (isFirebaseVerifiedSession && user) {
-      const path = `drivers/${drv.driverId}`;
-      try {
-        await updateDoc(doc(db, 'drivers', drv.driverId), {
-          driverName: drv.driverName,
-          driverPhone: drv.driverPhone,
-          vehicleNumber: drv.vehicleNumber,
-          vehicleModel: drv.vehicleModel,
-          vehicleCategory: drv.vehicleCategory,
-          homeBaseCity: drv.homeBaseCity,
-          dutyStatus: drv.dutyStatus,
-          kycStatus: drv.kycStatus,
-          dlNumber: drv.dlNumber,
-          rcVerified: drv.rcVerified,
-          insuranceVerified: drv.insuranceVerified,
-          rating: drv.rating,
-          completedTrips: drv.completedTrips,
-          totalEarnings: drv.totalEarnings,
-          commissionDeducted: drv.commissionDeducted,
-          pendingPayout: 0,
-          updatedAt: serverTimestamp(),
-        });
-      } catch (err) {
-        logFirestoreSyncWarning(err, OperationType.UPDATE, path);
-      }
-    }
   };
 
   // Export all booking & billing details to Excel-compatible UTF-8 CSV
@@ -1802,9 +1580,9 @@ function AdminDashboard() {
   };
 
   return (
-    <div className="min-h-screen w-full overflow-x-hidden bg-[#eef2f6] dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col pb-20 lg:pb-0">
-      {/* Top Bar Contract: Premium Light + Silver Surface with 3 Zones */}
-      <header className="flex items-center justify-between gap-4 sm:gap-8 px-4 sm:px-6 py-3.5 bg-gradient-to-r from-slate-100 via-white to-slate-200/90 dark:from-slate-900 dark:via-slate-900 dark:to-slate-900 text-slate-900 dark:text-white border-b-2 border-slate-300 dark:border-amber-500 sticky top-0 z-30 shadow-xs">
+    <div className="min-h-screen w-full overflow-x-hidden bg-gradient-to-br from-[#F8FAFC] via-[#F4F7FB] to-[#F1F5F9] dark:from-slate-950 dark:via-slate-900 dark:to-slate-950 text-[#0F172A] dark:text-slate-100 flex flex-col pb-20 lg:pb-0">
+      {/* Top Bar Contract: Frosted White, Silver & Light Sky Blue (Aashmani) Surface with 3 Zones */}
+      <header className="flex items-center justify-between gap-4 sm:gap-8 px-4 sm:px-6 py-3.5 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md text-[#0F172A] dark:text-white border-b border-[#E2E8F0] dark:border-sky-500/40 sticky top-0 z-30 shadow-[0_4px_20px_-6px_rgba(14,165,233,0.1)]">
         {/* Zone 1: Single text element wordmark */}
         <a
           href="#control-room"
@@ -1812,19 +1590,19 @@ function AdminDashboard() {
             e.preventDefault();
             setActiveModule('control-room');
           }}
-          className="text-lg sm:text-xl font-extrabold tracking-tight text-slate-900 dark:text-white font-display whitespace-nowrap shrink-0"
+          className="text-lg sm:text-xl font-extrabold tracking-tight text-[#0F172A] dark:text-white font-display whitespace-nowrap shrink-0"
         >
-          Safar<span className="text-amber-600 dark:text-amber-400">India</span>Cabs
+          Safar<span className="text-[#0EA5E9] dark:text-[#38BDF8]">India</span>Cabs
         </a>
 
         {/* Zone 2: Clean single-line text navigation links */}
-        <nav className="hidden md:flex items-center gap-5 text-sm font-bold text-slate-600 dark:text-slate-300">
+        <nav className="hidden md:flex items-center gap-5 text-sm font-bold text-[#64748B] dark:text-slate-300">
           <button
             type="button"
             onClick={() => setActiveModule('overview-dashboard')}
-            className={`hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer pb-0.5 ${
+            className={`hover:text-[#0EA5E9] dark:hover:text-[#38BDF8] transition-colors whitespace-nowrap shrink-0 cursor-pointer pb-0.5 ${
               activeModule === 'overview-dashboard'
-                ? 'text-slate-950 dark:text-amber-400 underline underline-offset-8 decoration-2 decoration-amber-500 font-extrabold'
+                ? 'text-[#0EA5E9] dark:text-[#38BDF8] underline underline-offset-8 decoration-2 decoration-[#38BDF8] font-extrabold'
                 : ''
             }`}
           >
@@ -1833,9 +1611,9 @@ function AdminDashboard() {
           <button
             type="button"
             onClick={() => setActiveModule('control-room')}
-            className={`hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer pb-0.5 ${
+            className={`hover:text-[#0EA5E9] dark:hover:text-[#38BDF8] transition-colors whitespace-nowrap shrink-0 cursor-pointer pb-0.5 ${
               activeModule === 'control-room'
-                ? 'text-slate-950 dark:text-amber-400 underline underline-offset-8 decoration-2 decoration-amber-500 font-extrabold'
+                ? 'text-[#0EA5E9] dark:text-[#38BDF8] underline underline-offset-8 decoration-2 decoration-[#38BDF8] font-extrabold'
                 : ''
             }`}
           >
@@ -1844,9 +1622,9 @@ function AdminDashboard() {
           <button
             type="button"
             onClick={() => setActiveModule('bill-generator')}
-            className={`hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer pb-0.5 ${
+            className={`hover:text-[#0EA5E9] dark:hover:text-[#38BDF8] transition-colors whitespace-nowrap shrink-0 cursor-pointer pb-0.5 ${
               activeModule === 'bill-generator'
-                ? 'text-slate-950 dark:text-amber-400 underline underline-offset-8 decoration-2 decoration-amber-500 font-extrabold'
+                ? 'text-[#0EA5E9] dark:text-[#38BDF8] underline underline-offset-8 decoration-2 decoration-[#38BDF8] font-extrabold'
                 : ''
             }`}
           >
@@ -1855,9 +1633,9 @@ function AdminDashboard() {
           <button
             type="button"
             onClick={() => setActiveModule('vehicle-fleet')}
-            className={`hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer pb-0.5 ${
+            className={`hover:text-[#0EA5E9] dark:hover:text-[#38BDF8] transition-colors whitespace-nowrap shrink-0 cursor-pointer pb-0.5 ${
               activeModule === 'vehicle-fleet'
-                ? 'text-slate-950 dark:text-amber-400 underline underline-offset-8 decoration-2 decoration-amber-500 font-extrabold'
+                ? 'text-[#0EA5E9] dark:text-[#38BDF8] underline underline-offset-8 decoration-2 decoration-[#38BDF8] font-extrabold'
                 : ''
             }`}
           >
@@ -1866,9 +1644,9 @@ function AdminDashboard() {
           <button
             type="button"
             onClick={() => setActiveModule('support-desk')}
-            className={`hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer pb-0.5 ${
+            className={`hover:text-[#0EA5E9] dark:hover:text-[#38BDF8] transition-colors whitespace-nowrap shrink-0 cursor-pointer pb-0.5 ${
               activeModule === 'support-desk'
-                ? 'text-slate-950 dark:text-amber-400 underline underline-offset-8 decoration-2 decoration-amber-500 font-extrabold'
+                ? 'text-[#0EA5E9] dark:text-[#38BDF8] underline underline-offset-8 decoration-2 decoration-[#38BDF8] font-extrabold'
                 : ''
             }`}
           >
@@ -1877,9 +1655,9 @@ function AdminDashboard() {
           <button
             type="button"
             onClick={() => setActiveModule('abandoned-searches')}
-            className={`hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer pb-0.5 ${
+            className={`hover:text-[#0EA5E9] dark:hover:text-[#38BDF8] transition-colors whitespace-nowrap shrink-0 cursor-pointer pb-0.5 ${
               activeModule === 'abandoned-searches'
-                ? 'text-slate-950 dark:text-amber-400 underline underline-offset-8 decoration-2 decoration-amber-500 font-extrabold'
+                ? 'text-[#0EA5E9] dark:text-[#38BDF8] underline underline-offset-8 decoration-2 decoration-[#38BDF8] font-extrabold'
                 : ''
             }`}
           >
@@ -1888,9 +1666,9 @@ function AdminDashboard() {
           <button
             type="button"
             onClick={() => setActiveModule('gateways-apis')}
-            className={`hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer pb-0.5 ${
+            className={`hover:text-[#0EA5E9] dark:hover:text-[#38BDF8] transition-colors whitespace-nowrap shrink-0 cursor-pointer pb-0.5 ${
               activeModule === 'gateways-apis'
-                ? 'text-slate-950 dark:text-amber-400 underline underline-offset-8 decoration-2 decoration-amber-500 font-extrabold'
+                ? 'text-[#0EA5E9] dark:text-[#38BDF8] underline underline-offset-8 decoration-2 decoration-[#38BDF8] font-extrabold'
                 : ''
             }`}
           >
@@ -1899,9 +1677,9 @@ function AdminDashboard() {
           <button
             type="button"
             onClick={() => setActiveModule('reports-analytics')}
-            className={`hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer pb-0.5 ${
+            className={`hover:text-[#0EA5E9] dark:hover:text-[#38BDF8] transition-colors whitespace-nowrap shrink-0 cursor-pointer pb-0.5 ${
               activeModule === 'reports-analytics'
-                ? 'text-slate-950 dark:text-amber-400 underline underline-offset-8 decoration-2 decoration-amber-500 font-extrabold'
+                ? 'text-[#0EA5E9] dark:text-[#38BDF8] underline underline-offset-8 decoration-2 decoration-[#38BDF8] font-extrabold'
                 : ''
             }`}
           >
@@ -1915,7 +1693,7 @@ function AdminDashboard() {
             type="button"
             onClick={() => void handleHeaderCreateWhatsAppTemplates()}
             disabled={syncingTemplatesHeader}
-            className="px-3 py-2 text-xs font-extrabold text-white bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 rounded-xl transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 shadow-xs cursor-pointer"
+            className="px-3.5 py-2 text-xs font-extrabold text-white bg-gradient-to-r from-[#0EA5E9] to-[#38BDF8] hover:from-[#0284C7] hover:to-[#0EA5E9] disabled:opacity-60 rounded-xl transition-all whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 shadow-[0_4px_12px_-2px_rgba(14,165,233,0.35)] cursor-pointer"
           >
             <MessageSquare
               className={`w-3.5 h-3.5 ${syncingTemplatesHeader ? 'animate-spin' : ''}`}
@@ -1929,9 +1707,9 @@ function AdminDashboard() {
           <button
             type="button"
             onClick={() => setShowSyncIncomingModal(true)}
-            className="px-3 py-2 text-xs font-extrabold text-slate-900 dark:text-amber-300 bg-slate-200/85 dark:bg-slate-800 hover:bg-slate-300 border border-slate-300 dark:border-slate-700 rounded-xl transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 cursor-pointer"
+            className="px-3 py-2 text-xs font-extrabold text-[#0369A1] dark:text-[#38BDF8] bg-[#F0F9FF] dark:bg-slate-800 hover:bg-[#E0F2FE] border border-[#BAE6FD] dark:border-slate-700 rounded-xl transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 cursor-pointer"
           >
-            <Smartphone className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+            <Smartphone className="w-3.5 h-3.5 text-[#0EA5E9] dark:text-[#38BDF8]" />
             <span className="hidden xl:inline">Sync Website / WhatsApp Ride</span>
             <span className="xl:hidden">Sync Ride</span>
           </button>
@@ -1939,9 +1717,9 @@ function AdminDashboard() {
             type="button"
             onClick={handleSeedInitialOperationsData}
             disabled={seedingData}
-            className="px-3.5 sm:px-4 py-2 text-xs font-extrabold text-slate-950 bg-amber-500 hover:bg-amber-400 rounded-xl transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 shadow-xs cursor-pointer"
+            className="px-3.5 sm:px-4 py-2 text-xs font-extrabold text-[#0F172A] bg-white hover:bg-[#F0F9FF] border border-[#E2E8F0] hover:border-[#7DD3FC] rounded-xl transition-all whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 shadow-2xs cursor-pointer"
           >
-            <RefreshCw className={`w-3.5 h-3.5 stroke-[2.5] ${seedingData ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-3.5 h-3.5 stroke-[2.5] text-[#0EA5E9] ${seedingData ? 'animate-spin' : ''}`} />
             <span>{seedingData ? 'Syncing...' : 'Sync Live Bookings'}</span>
           </button>
         </div>
@@ -1949,22 +1727,22 @@ function AdminDashboard() {
 
       {/* Workspace Canvas: Sidebar + Main Content Viewport */}
       <div className="flex-1 flex min-w-0 w-full">
-        {/* Left Sidebar Navigation (264px width) */}
-        <aside className="w-64 bg-gradient-to-b from-white via-slate-50 to-slate-100 dark:from-slate-900 dark:via-slate-900 dark:to-slate-900 border-r-2 border-slate-300 dark:border-slate-800 hidden lg:flex flex-col justify-between p-4 shrink-0">
+        {/* Left Sidebar Navigation (268px width) — White, Silver & Light Sky Blue Glass */}
+        <aside className="w-[268px] bg-white/85 dark:bg-slate-900/90 backdrop-blur-md border-r border-[#E2E8F0] dark:border-slate-800 hidden lg:flex flex-col justify-between p-4 shrink-0">
           <div className="space-y-5">
             {/* Brand Logo + GSTIN Header */}
-            <div className="p-3 rounded-xl bg-gradient-to-r from-slate-100 via-white to-slate-200 dark:from-slate-900 dark:to-slate-900 text-slate-900 dark:text-white border-2 border-slate-300 dark:border-slate-800 flex items-center justify-between gap-2 shadow-xs">
+            <div className="p-3.5 rounded-2xl bg-gradient-to-r from-[#F0F9FF] via-white to-[#F8FAFC] dark:from-slate-900 dark:to-slate-900 text-[#0F172A] dark:text-white border border-[#E2E8F0] dark:border-slate-800 flex items-center justify-between gap-2 shadow-2xs">
               <div className="flex items-center gap-2.5 min-w-0">
                 <img
                   src={OFFICIAL_LOGO_URL}
                   alt="SafarIndiaCabs Logo"
-                  className="w-11 h-11 object-contain rounded-lg bg-white p-0.5 border border-slate-300 shrink-0"
+                  className="w-11 h-11 object-contain rounded-xl bg-white p-0.5 border border-[#E2E8F0] shrink-0 shadow-2xs"
                 />
                 <div className="min-w-0">
-                  <div className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                  <div className="text-xs font-extrabold text-[#0F172A] dark:text-white truncate">
                     SafarIndiaCabs
                   </div>
-                  <div className="text-[11px] font-mono font-bold text-amber-700 dark:text-amber-400 truncate">
+                  <div className="text-[11px] font-mono font-bold text-[#0284C7] dark:text-[#38BDF8] truncate">
                     GST: {OFFICIAL_GSTIN}
                   </div>
                 </div>
@@ -1972,8 +1750,8 @@ function AdminDashboard() {
               <button
                 type="button"
                 onClick={() => setDarkMode((d) => !d)}
-                title="Toggle Silver Light / Dark Mode"
-                className="p-2 rounded-lg bg-slate-200/80 dark:bg-slate-800 text-slate-800 dark:text-amber-400 hover:bg-slate-300 dark:hover:bg-slate-700 cursor-pointer shrink-0"
+                title="Toggle Aashmani Light / Dark Mode"
+                className="p-2 rounded-xl bg-[#E0F2FE]/80 dark:bg-slate-800 text-[#0284C7] dark:text-[#38BDF8] hover:bg-[#BAE6FD] dark:hover:bg-slate-700 cursor-pointer shrink-0 transition-colors"
               >
                 {darkMode ? (
                   <Sun className="w-3.5 h-3.5" />
@@ -1983,267 +1761,170 @@ function AdminDashboard() {
               </button>
             </div>
 
-            {/* All 13 Enterprise Navigation Modules */}
+            {/* All 13 Enterprise Navigation Modules with Silky Sliding Aashmani Indicators */}
             <div className="space-y-1">
-              <button
-                type="button"
-                onClick={() => setActiveModule('overview-dashboard')}
-                className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
-                  activeModule === 'overview-dashboard'
-                    ? 'bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 font-extrabold shadow-xs'
-                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
-                }`}
-              >
-                <span className="inline-flex items-center gap-2.5 whitespace-nowrap">
-                  <BarChart3 className="w-4 h-4" />
-                  <span>Executive Dashboard</span>
-                </span>
-                <span className="font-mono font-extrabold text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-700 dark:text-emerald-300">
-                  14 KPI
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveModule('control-room')}
-                className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
-                  activeModule === 'control-room'
-                    ? 'bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 font-extrabold shadow-xs'
-                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
-                }`}
-              >
-                <span className="inline-flex items-center gap-2.5 whitespace-nowrap">
-                  <LayoutGrid className="w-4 h-4" />
-                  <span>Bookings & Dispatch</span>
-                </span>
-                <span className="font-mono font-extrabold tabular-nums px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-600 dark:text-amber-300">
-                  {bookings.length}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveModule('abandoned-searches')}
-                className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
-                  activeModule === 'abandoned-searches'
-                    ? 'bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 font-extrabold shadow-xs'
-                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
-                }`}
-              >
-                <span className="inline-flex items-center gap-2.5 whitespace-nowrap">
-                  <Search className="w-4 h-4" />
-                  <span>Leads / Incomplete Searches</span>
-                </span>
-                <span className="font-mono font-extrabold text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-700 dark:text-emerald-300">
-                  LEADS
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveModule('bill-generator')}
-                className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
-                  activeModule === 'bill-generator'
-                    ? 'bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 font-extrabold shadow-xs'
-                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
-                }`}
-              >
-                <span className="inline-flex items-center gap-2.5 whitespace-nowrap">
-                  <Stamp className="w-4 h-4" />
-                  <span>Tax Invoice Studio</span>
-                </span>
-                <span className="font-mono font-extrabold text-[10px]">SEAL</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveModule('driver-fleet')}
-                className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
-                  activeModule === 'driver-fleet'
-                    ? 'bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 font-extrabold shadow-xs'
-                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
-                }`}
-              >
-                <span className="inline-flex items-center gap-2.5 whitespace-nowrap">
-                  <ShieldCheck className="w-4 h-4" />
-                  <span>Chauffeurs (Admin-Only)</span>
-                </span>
-                <span className="font-mono font-extrabold tabular-nums">
-                  {drivers.length}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveModule('vehicle-fleet')}
-                className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
-                  activeModule === 'vehicle-fleet'
-                    ? 'bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 font-extrabold shadow-xs'
-                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
-                }`}
-              >
-                <span className="inline-flex items-center gap-2.5 whitespace-nowrap">
-                  <Car className="w-4 h-4" />
-                  <span>Commercial Vehicles</span>
-                </span>
-                <span className="font-mono font-extrabold tabular-nums">
-                  {vehicles.length}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveModule('customers')}
-                className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
-                  activeModule === 'customers'
-                    ? 'bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 font-extrabold shadow-xs'
-                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
-                }`}
-              >
-                <span className="inline-flex items-center gap-2.5 whitespace-nowrap">
-                  <Users className="w-4 h-4" />
-                  <span>Customers Directory</span>
-                </span>
-                <span className="font-mono font-extrabold tabular-nums">
-                  {bookings.length}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveModule('tariff-engine')}
-                className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
-                  activeModule === 'tariff-engine'
-                    ? 'bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 font-extrabold shadow-xs'
-                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
-                }`}
-              >
-                <span className="inline-flex items-center gap-2.5 whitespace-nowrap">
-                  <Sliders className="w-4 h-4" />
-                  <span>Tariff & Commission</span>
-                </span>
-                <span className="font-mono font-extrabold tabular-nums">
-                  {tariffs.length}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveModule('support-desk')}
-                className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
-                  activeModule === 'support-desk'
-                    ? 'bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 font-extrabold shadow-xs'
-                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
-                }`}
-              >
-                <span className="inline-flex items-center gap-2.5 whitespace-nowrap">
-                  <Headphones className="w-4 h-4" />
-                  <span>Support & Complaints</span>
-                </span>
-                <span className="font-mono font-extrabold tabular-nums">
-                  {supportTickets.length}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveModule('cms-portal')}
-                className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
-                  activeModule === 'cms-portal'
-                    ? 'bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 font-extrabold shadow-xs'
-                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
-                }`}
-              >
-                <span className="inline-flex items-center gap-2.5 whitespace-nowrap">
-                  <Megaphone className="w-4 h-4" />
-                  <span>Website & App CMS</span>
-                </span>
-                <span className="font-mono font-extrabold text-[10px]">PROMO</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveModule('reports-analytics')}
-                className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
-                  activeModule === 'reports-analytics'
-                    ? 'bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 font-extrabold shadow-xs'
-                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
-                }`}
-              >
-                <span className="inline-flex items-center gap-2.5 whitespace-nowrap">
-                  <ClipboardList className="w-4 h-4" />
-                  <span>Reports & Analytics</span>
-                </span>
-                <span className="font-mono font-extrabold text-[10px]">10 RPT</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveModule('gateways-apis')}
-                className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
-                  activeModule === 'gateways-apis'
-                    ? 'bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 font-extrabold shadow-xs'
-                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
-                }`}
-              >
-                <span className="inline-flex items-center gap-2.5 whitespace-nowrap">
-                  <Globe className="w-4 h-4" />
-                  <span>WhatsApp API Settings</span>
-                </span>
-                <span className="font-mono font-extrabold text-[10px]">6 TPL</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveModule('security-apk')}
-                className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
-                  activeModule === 'security-apk'
-                    ? 'bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 font-extrabold shadow-xs'
-                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
-                }`}
-              >
-                <span className="inline-flex items-center gap-2.5 whitespace-nowrap">
-                  <Package className="w-4 h-4" />
-                  <span>Security & AAB/APK</span>
-                </span>
-                <span className="font-mono font-extrabold text-[10px]">v2.6</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveModule('billing-logs')}
-                className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
-                  activeModule === 'billing-logs'
-                    ? 'bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 font-extrabold shadow-xs'
-                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
-                }`}
-              >
-                <span className="inline-flex items-center gap-2.5 whitespace-nowrap">
-                  <Receipt className="w-4 h-4" />
-                  <span>GST Billing Ledger</span>
-                </span>
-                <span className="font-mono font-extrabold tabular-nums">
-                  {kpiStats.completedCount}
-                </span>
-              </button>
+              {(
+                [
+                  {
+                    id: 'overview-dashboard' as const,
+                    label: 'Executive Dashboard',
+                    icon: BarChart3,
+                    badge: '14 KPI',
+                    badgeTone: 'sky',
+                  },
+                  {
+                    id: 'control-room' as const,
+                    label: 'Bookings & Dispatch',
+                    icon: LayoutGrid,
+                    badge: String(bookings.length),
+                    badgeTone: 'live',
+                  },
+                  {
+                    id: 'abandoned-searches' as const,
+                    label: 'Leads / Incomplete Searches',
+                    icon: Search,
+                    badge: 'LEADS',
+                    badgeTone: 'emerald',
+                  },
+                  {
+                    id: 'bill-generator' as const,
+                    label: 'Tax Invoice Studio',
+                    icon: Stamp,
+                    badge: 'SEAL',
+                    badgeTone: 'sky',
+                  },
+                  {
+                    id: 'driver-fleet' as const,
+                    label: 'Chauffeurs (Admin-Only)',
+                    icon: ShieldCheck,
+                    badge: String(drivers.length),
+                    badgeTone: 'emerald',
+                  },
+                  {
+                    id: 'vehicle-fleet' as const,
+                    label: 'Commercial Vehicles',
+                    icon: Car,
+                    badge: String(vehicles.length),
+                    badgeTone: 'sky',
+                  },
+                  {
+                    id: 'customers' as const,
+                    label: 'Customers Directory',
+                    icon: Users,
+                    badge: String(bookings.length),
+                    badgeTone: 'sky',
+                  },
+                  {
+                    id: 'tariff-engine' as const,
+                    label: 'Tariff & Commission',
+                    icon: Sliders,
+                    badge: String(tariffs.length),
+                    badgeTone: 'sky',
+                  },
+                  {
+                    id: 'support-desk' as const,
+                    label: 'Support & Complaints',
+                    icon: Headphones,
+                    badge: String(supportTickets.length),
+                    badgeTone: 'sky',
+                  },
+                  {
+                    id: 'cms-portal' as const,
+                    label: 'Website & App CMS',
+                    icon: Megaphone,
+                    badge: 'PROMO',
+                    badgeTone: 'sky',
+                  },
+                  {
+                    id: 'reports-analytics' as const,
+                    label: 'Reports & Analytics',
+                    icon: ClipboardList,
+                    badge: '10 RPT',
+                    badgeTone: 'sky',
+                  },
+                  {
+                    id: 'gateways-apis' as const,
+                    label: 'WhatsApp API Settings',
+                    icon: Globe,
+                    badge: '6 TPL',
+                    badgeTone: 'emerald',
+                  },
+                  {
+                    id: 'security-apk' as const,
+                    label: 'Security & AAB/APK',
+                    icon: Package,
+                    badge: 'v2.6',
+                    badgeTone: 'sky',
+                  },
+                  {
+                    id: 'billing-logs' as const,
+                    label: 'GST Billing Ledger',
+                    icon: Receipt,
+                    badge: String(kpiStats.completedCount),
+                    badgeTone: 'sky',
+                  },
+                ]
+              ).map((item) => {
+                const IconComp = item.icon;
+                const isActive = activeModule === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setActiveModule(item.id)}
+                    className={`safar-sidebar-btn w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-xs cursor-pointer ${
+                      isActive
+                        ? 'bg-gradient-to-r from-[#0EA5E9] to-[#38BDF8] text-white font-extrabold shadow-[0_6px_16px_-4px_rgba(14,165,233,0.4)]'
+                        : 'text-[#0F172A] dark:text-slate-300 font-bold hover:bg-[#F0F9FF] dark:hover:bg-slate-800/80 hover:text-[#0284C7]'
+                    }`}
+                  >
+                    <span
+                      className={`safar-sidebar-indicator absolute left-0 top-1.5 bottom-1.5 w-1 rounded-r-full bg-white ${
+                        isActive ? 'opacity-100 scale-y-100' : 'opacity-0 scale-y-50'
+                      }`}
+                    />
+                    <span className="inline-flex items-center gap-2.5 whitespace-nowrap">
+                      <IconComp
+                        className={`w-4 h-4 ${
+                          isActive
+                            ? 'text-white'
+                            : 'text-[#0EA5E9] dark:text-[#38BDF8]'
+                        }`}
+                      />
+                      <span>{item.label}</span>
+                    </span>
+                    <span
+                      className={`font-mono font-extrabold text-[10px] tabular-nums px-2 py-0.5 rounded-full ${
+                        isActive
+                          ? 'bg-white/25 text-white'
+                          : item.badgeTone === 'emerald'
+                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800'
+                            : 'bg-[#E0F2FE] text-[#0369A1] dark:bg-sky-950/60 dark:text-sky-300'
+                      }`}
+                    >
+                      {item.badge}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
 
             {/* Active Market Discount Summary Box */}
-            <div className="p-3.5 rounded-xl bg-gradient-to-br from-slate-100 to-slate-200/70 dark:from-slate-950 dark:to-slate-950 border-2 border-slate-300 dark:border-slate-800 space-y-1.5">
-              <div className="text-xs font-extrabold text-slate-900 dark:text-amber-400">
+            <div className="p-3.5 rounded-2xl bg-gradient-to-br from-[#F0F9FF] via-white to-[#F8FAFC] dark:from-slate-950 dark:to-slate-900 border border-[#BAE6FD] dark:border-slate-800 space-y-1.5">
+              <div className="text-xs font-extrabold text-[#0284C7] dark:text-[#38BDF8]">
                 Official GST & Tariff Status
               </div>
-              <div className="text-[11px] font-mono font-bold text-slate-700 dark:text-slate-300">
+              <div className="text-[11px] font-mono font-bold text-[#64748B] dark:text-slate-300">
                 GSTIN:{' '}
-                <strong className="text-slate-950 dark:text-white font-extrabold">
+                <strong className="text-[#0F172A] dark:text-white font-extrabold">
                   {OFFICIAL_GSTIN}
                 </strong>
               </div>
-              <div className="text-xs font-bold text-slate-700 dark:text-slate-300">
+              <div className="text-xs font-bold text-[#64748B] dark:text-slate-300">
                 {firstTariff.marketDiscountEnabled ? (
                   <span>
                     Market Rebate:{' '}
-                    <strong className="font-mono font-extrabold text-emerald-700 dark:text-emerald-400">
+                    <strong className="font-mono font-extrabold text-emerald-600 dark:text-emerald-400">
                       -{formatINR(firstTariff.marketDiscountAmount)}
                     </strong>
                   </span>
@@ -2255,12 +1936,12 @@ function AdminDashboard() {
           </div>
 
           {/* Operator Profile & Sign Out */}
-          <div className="pt-4 border-t-2 border-slate-200 dark:border-slate-800 space-y-3">
+          <div className="pt-4 border-t border-[#E2E8F0] dark:border-slate-800 space-y-3">
             <div className="px-2">
-              <div className="text-xs font-extrabold text-slate-900 dark:text-slate-100 truncate">
+              <div className="text-xs font-extrabold text-[#0F172A] dark:text-slate-100 truncate">
                 {user?.displayName || 'Owner & Dispatch Admin'}
               </div>
-              <div className="text-xs font-bold text-slate-500 dark:text-slate-400 font-mono truncate">
+              <div className="text-xs font-bold text-[#64748B] dark:text-slate-400 font-mono truncate">
                 {activeOperatorEmail}
               </div>
             </div>
@@ -2268,7 +1949,7 @@ function AdminDashboard() {
               <button
                 type="button"
                 onClick={handleExportBookingsCsv}
-                className="flex-1 py-2 px-2.5 text-xs font-extrabold text-slate-800 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                className="flex-1 py-2 px-2.5 text-xs font-extrabold text-[#0369A1] dark:text-slate-200 bg-[#F0F9FF] dark:bg-slate-800 hover:bg-[#E0F2FE] dark:hover:bg-slate-700 border border-[#BAE6FD] dark:border-slate-700 rounded-xl inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>Export CSV</span>
@@ -2277,7 +1958,7 @@ function AdminDashboard() {
                 type="button"
                 onClick={() => setPinLocked(true)}
                 title="Lock Console with PIN"
-                className="p-2 text-slate-700 dark:text-slate-300 hover:text-amber-600 bg-slate-100 dark:bg-slate-800 rounded-xl transition-colors cursor-pointer"
+                className="p-2 text-[#64748B] dark:text-slate-300 hover:text-[#0EA5E9] bg-[#F8FAFC] dark:bg-slate-800 border border-[#E2E8F0] dark:border-slate-700 rounded-xl transition-colors cursor-pointer"
               >
                 <Lock className="w-4 h-4" />
               </button>
@@ -2285,7 +1966,7 @@ function AdminDashboard() {
                 type="button"
                 onClick={handleSignOutAll}
                 title="Sign Out"
-                className="p-2 text-slate-700 dark:text-slate-300 hover:text-red-700 dark:hover:text-red-400 bg-slate-100 dark:bg-slate-800 hover:bg-red-50 dark:hover:bg-red-950/50 rounded-xl transition-colors cursor-pointer"
+                className="p-2 text-[#64748B] dark:text-slate-300 hover:text-red-600 dark:hover:text-red-400 bg-[#F8FAFC] dark:bg-slate-800 hover:bg-red-50 dark:hover:bg-red-950/50 border border-[#E2E8F0] dark:border-slate-700 rounded-xl transition-colors cursor-pointer"
               >
                 <LogOut className="w-4 h-4" />
               </button>
@@ -2293,22 +1974,22 @@ function AdminDashboard() {
           </div>
         </aside>
 
-        {/* Main Viewport — min-w-0 & overflow-x-hidden prevent mobile flex horizontal clipping */}
-        <main className="flex-1 min-w-0 overflow-x-hidden p-3 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto space-y-5">
+        {/* Main Viewport — Generous Breathing Room & Crisp Frosted Glass Containers */}
+        <main className="flex-1 min-w-0 overflow-x-hidden p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto space-y-6">
           {/* Mobile Quick Utility & Horizontal Module Switcher */}
-          <div className="lg:hidden space-y-2.5 pb-2 border-b-2 border-slate-200 dark:border-slate-800">
+          <div className="lg:hidden space-y-2.5 pb-2 border-b border-[#E2E8F0] dark:border-slate-800">
             <div className="flex items-center justify-between gap-2 text-xs">
               <div className="flex items-center gap-2 min-w-0">
                 <img
                   src={OFFICIAL_LOGO_URL}
                   alt="Logo"
-                  className="w-8 h-8 object-contain rounded-lg bg-white border border-slate-300 p-0.5 shrink-0"
+                  className="w-8 h-8 object-contain rounded-lg bg-white border border-[#E2E8F0] p-0.5 shrink-0"
                 />
                 <div className="min-w-0">
-                  <div className="font-extrabold text-slate-900 dark:text-white truncate">
+                  <div className="font-extrabold text-[#0F172A] dark:text-white truncate">
                     SafarIndiaCabs Admin
                   </div>
-                  <div className="font-mono font-bold text-[11px] text-amber-700 dark:text-amber-400 truncate">
+                  <div className="font-mono font-bold text-[11px] text-[#0284C7] dark:text-[#38BDF8] truncate">
                     GST: {OFFICIAL_GSTIN}
                   </div>
                 </div>
@@ -2317,18 +1998,18 @@ function AdminDashboard() {
                 <button
                   type="button"
                   onClick={() => setDarkMode((d) => !d)}
-                  className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border-2 border-slate-200 dark:border-slate-800 inline-flex items-center gap-1 text-xs font-bold"
+                  className="px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-800 inline-flex items-center gap-1 text-xs font-bold"
                 >
                   {darkMode ? (
-                    <Sun className="w-3.5 h-3.5 text-amber-400" />
+                    <Sun className="w-3.5 h-3.5 text-[#38BDF8]" />
                   ) : (
-                    <Moon className="w-3.5 h-3.5" />
+                    <Moon className="w-3.5 h-3.5 text-[#0EA5E9]" />
                   )}
                 </button>
                 <button
                   type="button"
                   onClick={handleSignOutAll}
-                  className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border-2 border-slate-200 dark:border-slate-800 text-red-600 dark:text-red-400 text-xs font-extrabold"
+                  className="px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-800 text-red-600 dark:text-red-400 text-xs font-extrabold"
                 >
                   Sign Out
                 </button>
@@ -2358,10 +2039,10 @@ function AdminDashboard() {
                   key={id}
                   type="button"
                   onClick={() => setActiveModule(id)}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-extrabold whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`px-3.5 py-1.5 rounded-full text-xs font-extrabold whitespace-nowrap shrink-0 cursor-pointer transition-all ${
                     activeModule === id
-                      ? 'bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 shadow-xs'
-                      : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-2 border-slate-300 dark:border-slate-800'
+                      ? 'bg-gradient-to-r from-[#0EA5E9] to-[#38BDF8] text-white shadow-xs'
+                      : 'bg-white dark:bg-slate-900 text-[#0F172A] dark:text-slate-300 border border-[#E2E8F0] dark:border-slate-800 hover:bg-[#F0F9FF]'
                   }`}
                 >
                   {label}
@@ -2372,9 +2053,9 @@ function AdminDashboard() {
 
           {/* Toast feedback banner */}
           {toastMessage && (
-            <div className="p-3.5 bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 rounded-xl flex items-center justify-between text-xs shadow-lg font-extrabold border-2 border-amber-400 dark:border-slate-950">
+            <div className="safar-modal-content p-3.5 bg-gradient-to-r from-[#0284C7] via-[#0EA5E9] to-[#38BDF8] text-white rounded-2xl flex items-center justify-between text-xs shadow-[0_10px_25px_-5px_rgba(14,165,233,0.35)] font-extrabold border border-white/30">
               <span className="inline-flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 text-amber-400 dark:text-slate-950 shrink-0" />
+                <CheckCircle2 className="w-4 h-4 text-white shrink-0" />
                 <span>{toastMessage}</span>
               </span>
               <button
@@ -2387,39 +2068,65 @@ function AdminDashboard() {
             </div>
           )}
 
-          {/* LIVE-MOTION TRAVELS & OUTSTATION FLEET OPERATIONS RADAR BANNER */}
-          <section className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 text-white border-2 border-slate-800 shadow-lg p-4 sm:p-5">
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-center">
-              {/* Left Column (7 cols): Travels Command Identity, Live IST Clock & Quick Actions */}
-              <div className="lg:col-span-7 space-y-3">
+          {/* LIVE-MOTION TRAVELS & OUTSTATION FLEET OPERATIONS RADAR BANNER — WHITE, SILVER & LIGHT SKY BLUE (AASHMANI) */}
+          <section className="safar-glass-card relative overflow-hidden p-5 sm:p-6 bg-gradient-to-br from-white via-[#F8FAFC] to-[#F0F9FF] dark:from-slate-900 dark:via-slate-900 dark:to-slate-950 border border-[#BAE6FD] dark:border-sky-500/30">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-center">
+              {/* Left Column (7 cols): Travels Command Identity, Live Pulsing Badges & Quick Actions */}
+              <div className="lg:col-span-7 space-y-3.5">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="px-2.5 py-1 rounded-md text-[11px] font-mono font-extrabold bg-amber-500 text-slate-950 uppercase tracking-wider">
-                    SAFAR INDIA CABS • LIVE TRAVELS COMMAND
+                  {/* Live Trip Pulsing Ring Badge */}
+                  <span className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-[11px] font-extrabold bg-[#E0F2FE] text-[#0369A1] border border-[#BAE6FD]">
+                    <span className="safar-pulse-ring w-2 h-2 rounded-full bg-[#0EA5E9] text-[#38BDF8]" />
+                    <span>LIVE TRIP & DISPATCH RADAR</span>
                   </span>
-                  <span className="px-2.5 py-1 rounded-md text-[11px] font-mono font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
-                    IST {liveIstTime}
+
+                  {/* Online Driver Pulsing Ring Badge */}
+                  <span className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-[11px] font-extrabold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800">
+                    <span className="safar-pulse-ring w-2 h-2 rounded-full bg-emerald-500 text-emerald-400" />
+                    <span>ONLINE DRIVERS: {drivers.length}</span>
                   </span>
+
+                  {/* New Booking Stream Badge */}
+                  <span className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-[11px] font-mono font-extrabold bg-[#F0F9FF] text-[#0284C7] border border-[#BAE6FD]">
+                    <span>IST {liveIstTime}</span>
+                  </span>
+
                   <a
                     href="https://wa.me/919570571516"
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="px-2.5 py-1 rounded-md text-[11px] font-mono font-extrabold bg-emerald-600 hover:bg-emerald-500 text-white transition-colors inline-flex items-center gap-1.5"
+                    className="px-3 py-1 rounded-full text-[11px] font-mono font-extrabold bg-emerald-600 hover:bg-emerald-500 text-white transition-colors inline-flex items-center gap-1.5 shadow-2xs"
                   >
                     <MessageSquare className="w-3.5 h-3.5" />
-                    <span>Official WhatsApp: +91 9570571516</span>
+                    <span>WhatsApp: +91 9570571516</span>
                   </a>
                 </div>
 
                 <div>
-                  <h2 className="text-lg sm:text-2xl font-extrabold font-display tracking-tight text-white">
+                  <h2 className="text-lg sm:text-2xl font-extrabold font-display tracking-tight text-[#0F172A] dark:text-white">
                     North India Outstation Travels & Chauffeur Dispatch Desk
                   </h2>
-                  <p className="text-xs font-bold text-slate-300 mt-1">
+                  <p className="text-xs font-bold text-[#64748B] dark:text-slate-300 mt-1">
                     Live Highway Corridors: Delhi NCR ↔ Jaipur (NH-48) • Agra (Yamuna Expy) • Chandigarh & Manali (NH-44) • Haridwar & Rishikesh • IGI Airport T3
                   </p>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2 pt-1">
+                {/* Animated Road-Line & Moving Cab Micro-Animation Accent Strip */}
+                <div className="relative h-7 rounded-full bg-gradient-to-r from-[#F0F9FF] via-[#E0F2FE] to-[#F0F9FF] dark:from-slate-800 dark:to-slate-800 border border-[#BAE6FD] dark:border-slate-700 px-3 flex items-center justify-between overflow-hidden">
+                  <div className="absolute inset-x-0 top-1/2 -translate-y-1/2 h-[2px] safar-road-track opacity-55" />
+                  <span className="relative z-10 text-[11px] font-mono font-extrabold text-[#0369A1] dark:text-sky-300 bg-white/90 dark:bg-slate-900 px-2 py-0.5 rounded-full border border-[#BAE6FD]">
+                    DELHI NCR HUB
+                  </span>
+                  <div className="safar-cab-cruise relative z-10 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-gradient-to-r from-[#0EA5E9] to-[#38BDF8] text-white text-[11px] font-extrabold shadow-xs">
+                    <Car className="w-3.5 h-3.5" />
+                    <span>Live Outstation Fleet Active</span>
+                  </div>
+                  <span className="relative z-10 text-[11px] font-mono font-extrabold text-[#0369A1] dark:text-sky-300 bg-white/90 dark:bg-slate-900 px-2 py-0.5 rounded-full border border-[#BAE6FD]">
+                    NH-48 • NH-44 • YAMUNA EXPY
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5 pt-1">
                   <button
                     type="button"
                     onClick={() => {
@@ -2431,7 +2138,7 @@ function AdminDashboard() {
                       }));
                       setShowSyncIncomingModal(true);
                     }}
-                    className="px-3.5 py-2 rounded-xl text-xs font-extrabold bg-amber-500 hover:bg-amber-400 text-slate-950 transition-transform active:scale-95 inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+                    className="px-4 py-2.5 rounded-xl text-xs font-extrabold bg-gradient-to-r from-[#0EA5E9] to-[#38BDF8] hover:from-[#0284C7] hover:to-[#0EA5E9] text-white transition-all active:scale-95 inline-flex items-center gap-1.5 cursor-pointer shadow-[0_6px_16px_-4px_rgba(14,165,233,0.45)]"
                   >
                     <Plus className="w-4 h-4 stroke-[2.5]" />
                     <span>+ Create New Live Booking</span>
@@ -2441,10 +2148,10 @@ function AdminDashboard() {
                     type="button"
                     onClick={() => void handleHeaderCreateWhatsAppTemplates()}
                     disabled={syncingTemplatesHeader}
-                    className="px-3.5 py-2 rounded-xl text-xs font-extrabold bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white transition-colors inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+                    className="px-4 py-2.5 rounded-xl text-xs font-extrabold bg-[#F0F9FF] hover:bg-[#E0F2FE] text-[#0369A1] border border-[#7DD3FC] disabled:opacity-60 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <MessageSquare
-                      className={`w-3.5 h-3.5 ${syncingTemplatesHeader ? 'animate-spin' : ''}`}
+                      className={`w-3.5 h-3.5 text-[#0EA5E9] ${syncingTemplatesHeader ? 'animate-spin' : ''}`}
                     />
                     <span>
                       {syncingTemplatesHeader
@@ -2456,9 +2163,9 @@ function AdminDashboard() {
                   <button
                     type="button"
                     onClick={() => setActiveModule('abandoned-searches')}
-                    className="px-3.5 py-2 rounded-xl text-xs font-extrabold bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+                    className="px-4 py-2.5 rounded-xl text-xs font-extrabold bg-white hover:bg-[#F0F9FF] text-[#0F172A] border border-[#E2E8F0] hover:border-[#7DD3FC] transition-colors inline-flex items-center gap-1.5 cursor-pointer"
                   >
-                    <Search className="w-3.5 h-3.5" />
+                    <Search className="w-3.5 h-3.5 text-[#0EA5E9]" />
                     <span>Leads / Incomplete Searches</span>
                   </button>
 
@@ -2466,27 +2173,28 @@ function AdminDashboard() {
                     type="button"
                     onClick={() => void handleClearAllBookingsFreshStart()}
                     disabled={seedingData}
-                    className="px-3.5 py-2 rounded-xl text-xs font-extrabold bg-slate-800 hover:bg-red-950/80 text-slate-200 hover:text-red-200 border border-slate-700 hover:border-red-700 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+                    className="px-3.5 py-2.5 rounded-xl text-xs font-extrabold bg-white hover:bg-red-50 text-[#64748B] hover:text-red-600 border border-[#E2E8F0] hover:border-red-200 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
                   >
-                    <XCircle className="w-3.5 h-3.5 text-red-400" />
+                    <XCircle className="w-3.5 h-3.5 text-red-500" />
                     <span>Clear All Bookings (Fresh Start)</span>
                   </button>
                 </div>
               </div>
 
-              {/* Right Column (5 cols): Live-Motion SVG Highway Route & Moving Fleet Radar */}
-              <div className="lg:col-span-5 bg-slate-900/90 border border-slate-800 rounded-xl p-3.5 relative overflow-hidden">
-                <div className="flex items-center justify-between text-[11px] font-mono font-extrabold text-slate-300 mb-2">
-                  <span className="text-amber-400">
-                    LIVE HIGHWAY CORRIDOR RADAR
+              {/* Right Column (5 cols): Live-Motion SVG Highway Route & Moving Fleet Radar in Crisp Aashmani / Silver Glass */}
+              <div className="lg:col-span-5 bg-white/95 dark:bg-slate-900/90 border border-[#BAE6FD] dark:border-slate-800 rounded-2xl p-4 relative overflow-hidden shadow-[0_8px_24px_-8px_rgba(14,165,233,0.12)]">
+                <div className="flex items-center justify-between text-[11px] font-mono font-extrabold text-[#64748B] dark:text-slate-300 mb-2">
+                  <span className="text-[#0284C7] dark:text-[#38BDF8] inline-flex items-center gap-1.5">
+                    <span className="safar-pulse-ring w-2 h-2 rounded-full bg-[#0EA5E9] text-[#38BDF8]" />
+                    <span>LIVE HIGHWAY CORRIDOR RADAR</span>
                   </span>
                   <span>
                     {drivers.length} Chauffeurs • {vehicles.length} Cabs Ready
                   </span>
                 </div>
 
-                {/* Animated SVG North India Highway Network */}
-                <div className="relative h-28 w-full rounded-lg bg-slate-950 border border-slate-800/90 overflow-hidden p-2">
+                {/* Animated SVG North India Highway Network (Light Aashmani Map Surface) */}
+                <div className="relative h-28 w-full rounded-xl bg-gradient-to-br from-[#F0F9FF] via-[#F8FAFC] to-[#E0F2FE]/60 dark:from-slate-950 dark:to-slate-900 border border-[#BAE6FD] dark:border-slate-800 overflow-hidden p-2">
                   <svg
                     viewBox="0 0 420 110"
                     className="w-full h-full"
@@ -2498,7 +2206,7 @@ function AdminDashboard() {
                       y1="28"
                       x2="420"
                       y2="28"
-                      stroke="#1e293b"
+                      stroke="#E2E8F0"
                       strokeWidth="1"
                     />
                     <line
@@ -2506,7 +2214,7 @@ function AdminDashboard() {
                       y1="56"
                       x2="420"
                       y2="56"
-                      stroke="#1e293b"
+                      stroke="#E2E8F0"
                       strokeWidth="1"
                     />
                     <line
@@ -2514,7 +2222,7 @@ function AdminDashboard() {
                       y1="84"
                       x2="420"
                       y2="84"
-                      stroke="#1e293b"
+                      stroke="#E2E8F0"
                       strokeWidth="1"
                     />
 
@@ -2522,25 +2230,25 @@ function AdminDashboard() {
                     <path
                       d="M 205 56 Q 125 82 45 92"
                       fill="none"
-                      stroke="#334155"
+                      stroke="#CBD5E1"
                       strokeWidth="2.5"
                     />
                     <path
                       d="M 205 56 Q 155 24 80 18"
                       fill="none"
-                      stroke="#334155"
+                      stroke="#CBD5E1"
                       strokeWidth="2.5"
                     />
                     <path
                       d="M 205 56 Q 285 30 365 20"
                       fill="none"
-                      stroke="#334155"
+                      stroke="#CBD5E1"
                       strokeWidth="2.5"
                     />
                     <path
                       d="M 205 56 Q 285 78 370 90"
                       fill="none"
-                      stroke="#334155"
+                      stroke="#CBD5E1"
                       strokeWidth="2.5"
                     />
 
@@ -2548,39 +2256,39 @@ function AdminDashboard() {
                     <path
                       d="M 205 56 Q 125 82 45 92"
                       fill="none"
-                      stroke="#f59e0b"
+                      stroke="#0EA5E9"
                       strokeWidth="2.5"
                       className="safar-highway-path"
                     />
                     <path
                       d="M 205 56 Q 155 24 80 18"
                       fill="none"
-                      stroke="#10b981"
+                      stroke="#10B981"
                       strokeWidth="2.5"
                       className="safar-highway-path"
                     />
                     <path
                       d="M 205 56 Q 285 30 365 20"
                       fill="none"
-                      stroke="#38bdf8"
+                      stroke="#38BDF8"
                       strokeWidth="2.5"
                       className="safar-highway-path"
                     />
                     <path
                       d="M 205 56 Q 285 78 370 90"
                       fill="none"
-                      stroke="#f59e0b"
+                      stroke="#0284C7"
                       strokeWidth="2.5"
                       className="safar-highway-path"
                     />
 
                     {/* City Hub Nodes */}
-                    <circle cx="205" cy="56" r="6" fill="#f59e0b" />
+                    <circle cx="205" cy="56" r="6" fill="#0EA5E9" />
                     <text
                       x="205"
                       y="43"
                       textAnchor="middle"
-                      fill="#ffffff"
+                      fill="#0F172A"
                       fontSize="9"
                       fontWeight="800"
                       fontFamily="monospace"
@@ -2588,11 +2296,11 @@ function AdminDashboard() {
                       DELHI NCR HUB
                     </text>
 
-                    <circle cx="45" cy="92" r="4.5" fill="#fbbf24" />
+                    <circle cx="45" cy="92" r="4.5" fill="#0284C7" />
                     <text
                       x="48"
                       y="82"
-                      fill="#cbd5e1"
+                      fill="#334155"
                       fontSize="8.5"
                       fontWeight="700"
                       fontFamily="monospace"
@@ -2600,11 +2308,11 @@ function AdminDashboard() {
                       JAIPUR
                     </text>
 
-                    <circle cx="80" cy="18" r="4.5" fill="#34d399" />
+                    <circle cx="80" cy="18" r="4.5" fill="#10B981" />
                     <text
                       x="85"
                       y="32"
-                      fill="#cbd5e1"
+                      fill="#334155"
                       fontSize="8.5"
                       fontWeight="700"
                       fontFamily="monospace"
@@ -2612,11 +2320,11 @@ function AdminDashboard() {
                       CHANDIGARH • MANALI
                     </text>
 
-                    <circle cx="365" cy="20" r="4.5" fill="#38bdf8" />
+                    <circle cx="365" cy="20" r="4.5" fill="#38BDF8" />
                     <text
                       x="305"
                       y="15"
-                      fill="#cbd5e1"
+                      fill="#334155"
                       fontSize="8.5"
                       fontWeight="700"
                       fontFamily="monospace"
@@ -2624,11 +2332,11 @@ function AdminDashboard() {
                       HARIDWAR • UK
                     </text>
 
-                    <circle cx="370" cy="90" r="4.5" fill="#fbbf24" />
+                    <circle cx="370" cy="90" r="4.5" fill="#0284C7" />
                     <text
                       x="315"
                       y="102"
-                      fill="#cbd5e1"
+                      fill="#334155"
                       fontSize="8.5"
                       fontWeight="700"
                       fontFamily="monospace"
@@ -2638,23 +2346,26 @@ function AdminDashboard() {
                   </svg>
 
                   {/* Live Moving Cab Badges (Compositor transform motion) */}
-                  <div className="safar-cab-glide-a absolute left-24 bottom-4 px-2 py-0.5 rounded bg-amber-500/95 text-slate-950 font-mono font-extrabold text-[10px] shadow-xs flex items-center gap-1">
+                  <div className="safar-cab-glide-a absolute left-24 bottom-4 px-2.5 py-0.5 rounded-full bg-[#0EA5E9] text-white font-mono font-extrabold text-[10px] shadow-xs flex items-center gap-1">
                     <Car className="w-3 h-3" />
                     <span>NH-48 Sedan</span>
                   </div>
-                  <div className="safar-cab-glide-b absolute right-20 top-3 px-2 py-0.5 rounded bg-emerald-500/95 text-slate-950 font-mono font-extrabold text-[10px] shadow-xs flex items-center gap-1">
+                  <div className="safar-cab-glide-b absolute right-20 top-3 px-2.5 py-0.5 rounded-full bg-emerald-500 text-white font-mono font-extrabold text-[10px] shadow-xs flex items-center gap-1">
                     <Car className="w-3 h-3" />
                     <span>Crysta SUV</span>
                   </div>
-                  <div className="safar-cab-glide-c absolute right-24 bottom-4 px-2 py-0.5 rounded bg-sky-400/95 text-slate-950 font-mono font-extrabold text-[10px] shadow-xs flex items-center gap-1">
+                  <div className="safar-cab-glide-c absolute right-24 bottom-4 px-2.5 py-0.5 rounded-full bg-[#E0F2FE] text-[#0369A1] border border-[#7DD3FC] font-mono font-extrabold text-[10px] shadow-xs flex items-center gap-1">
                     <Car className="w-3 h-3" />
                     <span>Yamuna Expy</span>
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between text-[11px] font-mono font-bold text-slate-400 mt-2">
-                  <span>Supabase Stream: {bookings.length} Active Trips</span>
-                  <span className="text-emerald-400">
+                <div className="flex items-center justify-between text-[11px] font-mono font-bold text-[#64748B] dark:text-slate-400 mt-2">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="safar-pulse-ring w-1.5 h-1.5 rounded-full bg-emerald-500 text-emerald-400" />
+                    <span>New Booking Stream: {bookings.length} Active Trips</span>
+                  </span>
+                  <span className="text-[#0284C7] dark:text-[#38BDF8] font-extrabold">
                     WhatsApp Alert: +91 9570571516
                   </span>
                 </div>
@@ -2664,88 +2375,122 @@ function AdminDashboard() {
 
           {/* LIVE WHATSAPP-SERVICE EDGE FUNCTION JSON VERIFICATION BOX */}
           {liveEdgeFunctionJson && (
-            <section className="rounded-2xl bg-slate-950 text-emerald-300 border-2 border-emerald-500/50 p-4 shadow-lg space-y-2">
+            <section className="safar-modal-content safar-glass-card p-5 border-2 border-[#38BDF8] space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <span className="px-2 py-0.5 rounded text-[11px] font-mono font-extrabold bg-emerald-500 text-slate-950">
+                  <span className="px-2.5 py-0.5 rounded-full text-[11px] font-mono font-extrabold bg-[#E0F2FE] text-[#0369A1] border border-[#7DD3FC]">
                     whatsapp-service • {liveEdgeFunctionJson.action}
                   </span>
-                  <span className="text-xs font-mono font-extrabold text-white">
+                  <span className="text-xs font-mono font-extrabold text-[#0F172A] dark:text-white">
                     {liveEdgeFunctionJson.title}
                   </span>
                 </div>
                 <button
                   type="button"
                   onClick={() => setLiveEdgeFunctionJson(null)}
-                  className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-extrabold text-slate-200 cursor-pointer"
+                  className="px-3 py-1 rounded-full bg-[#F0F9FF] hover:bg-[#E0F2FE] text-xs font-extrabold text-[#0369A1] border border-[#BAE6FD] cursor-pointer transition-colors"
                 >
                   Close JSON Response
                 </button>
               </div>
-              <pre className="p-3 rounded-xl bg-slate-900/95 border border-slate-800 text-xs font-mono text-emerald-300 overflow-x-auto max-h-72 whitespace-pre-wrap">
+              <pre className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 text-xs font-mono text-emerald-300 overflow-x-auto max-h-72 whitespace-pre-wrap">
                 {JSON.stringify(liveEdgeFunctionJson.response, null, 2)}
               </pre>
             </section>
           )}
 
-          {/* 5 Bold Executive Summary Metric Cards — Premium Light + Silver Surface */}
-          <section className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-4">
-            <div className="bg-gradient-to-b from-white to-slate-50/90 dark:from-slate-900 dark:to-slate-900 border-2 border-slate-300 dark:border-slate-800 border-t-4 border-t-slate-800 dark:border-t-slate-400 rounded-xl p-3.5 sm:p-4 shadow-xs">
-              <div className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                Total Bookings
+          {/* 5 Bold Executive Summary Metric Cards — Frosted White & Silver Glass with Cubic-Bezier Lift & Smooth Count-Up */}
+          <section className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-5 gap-3.5 sm:gap-4">
+            <div className="safar-glass-card safar-stat-lift p-4 sm:p-5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
+                  Total Bookings
+                </span>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-[#F0F9FF] text-[#0284C7] border border-[#BAE6FD]">
+                  Live Sync
+                </span>
               </div>
-              <div className="text-2xl sm:text-3xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white mt-1">
-                {kpiStats.totalCount}
+              <div className="text-2xl sm:text-3xl font-extrabold font-mono tabular-nums text-[#0F172A] dark:text-white mt-2">
+                <AnimatedMetricValue value={kpiStats.totalCount} />
               </div>
-              <div className="text-xs font-bold text-slate-600 dark:text-slate-400 mt-1 truncate">
-                {kpiStats.completedCount} Completed Trips
-              </div>
-            </div>
-
-            <div className="bg-gradient-to-b from-white to-slate-50/90 dark:from-slate-900 dark:to-slate-900 border-2 border-slate-300 dark:border-slate-800 border-t-4 border-t-amber-500 rounded-xl p-3.5 sm:p-4 shadow-xs">
-              <div className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                Chauffeur Allotment
-              </div>
-              <div className="text-2xl sm:text-3xl font-extrabold font-mono tabular-nums text-amber-600 dark:text-amber-400 mt-1">
-                {kpiStats.allottedCount} Allotted
-              </div>
-              <div className="text-xs font-bold text-slate-600 dark:text-slate-400 mt-1 truncate">
-                {kpiStats.pendingDispatchCount} pending dispatch
+              <div className="text-xs font-bold text-[#64748B] dark:text-slate-400 mt-1 truncate">
+                <AnimatedMetricValue value={kpiStats.completedCount} /> Completed Trips
               </div>
             </div>
 
-            <div className="bg-gradient-to-b from-white to-slate-50/90 dark:from-slate-900 dark:to-slate-900 border-2 border-slate-300 dark:border-slate-800 border-t-4 border-t-emerald-600 rounded-xl p-3.5 sm:p-4 shadow-xs">
-              <div className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                Advance Received
+            <div className="safar-glass-card safar-stat-lift p-4 sm:p-5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
+                  Chauffeur Allotment
+                </span>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-[#E0F2FE] text-[#0369A1]">
+                  Dispatch
+                </span>
               </div>
-              <div className="text-2xl sm:text-3xl font-extrabold font-mono tabular-nums text-emerald-700 dark:text-emerald-400 mt-1">
-                {formatINR(kpiStats.totalAdvanceCollected)}
+              <div className="text-2xl sm:text-3xl font-extrabold font-mono tabular-nums text-[#0EA5E9] dark:text-[#38BDF8] mt-2">
+                <AnimatedMetricValue value={kpiStats.allottedCount} suffix=" Allotted" />
               </div>
-              <div className="text-xs font-bold text-slate-600 dark:text-slate-400 mt-1 truncate">
+              <div className="text-xs font-bold text-[#64748B] dark:text-slate-400 mt-1 truncate">
+                <AnimatedMetricValue value={kpiStats.pendingDispatchCount} /> pending dispatch
+              </div>
+            </div>
+
+            <div className="safar-glass-card safar-stat-lift p-4 sm:p-5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
+                  Advance Received
+                </span>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                  Paid
+                </span>
+              </div>
+              <div className="text-2xl sm:text-3xl font-extrabold font-mono tabular-nums text-emerald-600 dark:text-emerald-400 mt-2">
+                <AnimatedMetricValue
+                  value={kpiStats.totalAdvanceCollected}
+                  isCurrency
+                />
+              </div>
+              <div className="text-xs font-bold text-[#64748B] dark:text-slate-400 mt-1 truncate">
                 Online 20% & Full Paid
               </div>
             </div>
 
-            <div className="bg-gradient-to-b from-white to-slate-50/90 dark:from-slate-900 dark:to-slate-900 border-2 border-slate-300 dark:border-slate-800 border-t-4 border-t-blue-600 rounded-xl p-3.5 sm:p-4 shadow-xs">
-              <div className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                Chauffeur Collect Balance
+            <div className="safar-glass-card safar-stat-lift p-4 sm:p-5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
+                  Chauffeur Collect Balance
+                </span>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-[#F0F9FF] text-[#0369A1]">
+                  On Trip
+                </span>
               </div>
-              <div className="text-2xl sm:text-3xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white mt-1">
-                {formatINR(kpiStats.pendingDriverCollection)}
+              <div className="text-2xl sm:text-3xl font-extrabold font-mono tabular-nums text-[#0F172A] dark:text-white mt-2">
+                <AnimatedMetricValue
+                  value={kpiStats.pendingDriverCollection}
+                  isCurrency
+                />
               </div>
-              <div className="text-xs font-bold text-slate-600 dark:text-slate-400 mt-1 truncate">
+              <div className="text-xs font-bold text-[#64748B] dark:text-slate-400 mt-1 truncate">
                 Collectible on trip
               </div>
             </div>
 
-            <div className="col-span-2 sm:col-span-2 lg:col-span-1 bg-gradient-to-br from-slate-200 via-slate-100 to-white dark:from-slate-900 dark:via-slate-900 dark:to-slate-900 text-slate-900 dark:text-white border-2 border-slate-300 dark:border-slate-800 border-t-4 border-t-amber-500 rounded-xl p-3.5 sm:p-4 shadow-xs">
-              <div className="text-[11px] font-extrabold uppercase tracking-wider text-amber-700 dark:text-amber-400">
-                Total Booking Value
+            <div className="col-span-2 sm:col-span-2 lg:col-span-1 safar-glass-card safar-stat-lift p-4 sm:p-5 bg-gradient-to-br from-[#F0F9FF] via-white to-[#E0F2FE]/50 border-[#BAE6FD]">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#0284C7] dark:text-[#38BDF8]">
+                  Total Booking Value
+                </span>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-[#0EA5E9] text-white">
+                  Gross
+                </span>
               </div>
-              <div className="text-2xl sm:text-3xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white mt-1">
-                {formatINR(kpiStats.grossBookingValue)}
+              <div className="text-2xl sm:text-3xl font-extrabold font-mono tabular-nums text-[#0F172A] dark:text-white mt-2">
+                <AnimatedMetricValue
+                  value={kpiStats.grossBookingValue}
+                  isCurrency
+                />
               </div>
-              <div className="text-xs font-mono font-bold text-slate-600 dark:text-slate-300 mt-1 truncate">
+              <div className="text-xs font-mono font-bold text-[#64748B] dark:text-slate-300 mt-1 truncate">
                 GSTIN: {OFFICIAL_GSTIN}
               </div>
             </div>
@@ -2816,10 +2561,10 @@ function AdminDashboard() {
           {/* TAB 1: BOOKINGS & DISPATCH TAB */}
           {activeModule === 'control-room' && (
             <section className="space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-gradient-to-r from-white via-slate-50 to-slate-100 dark:from-slate-900 dark:to-slate-900 p-4 rounded-xl border-2 border-slate-300 dark:border-slate-800 shadow-xs">
+              <div className="safar-glass-card flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-5">
                 <div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h1 className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white font-display">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <h1 className="text-lg sm:text-xl font-extrabold text-[#0F172A] dark:text-white font-display">
                       Owner & Dispatch Control Center
                     </h1>
                     <span
@@ -2828,21 +2573,21 @@ function AdminDashboard() {
                           ? `Supabase Diagnostic: ${firestoreSyncDiag.lastErrorMessage}`
                           : `Listening in real-time to Supabase table "${firestoreSyncDiag.activeCollection}" (${firestoreSyncDiag.activeDatabase})`
                       }
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[11px] font-mono font-extrabold border ${
+                      className={`inline-flex items-center gap-2 px-3 py-1 rounded-full text-[11px] font-mono font-extrabold border ${
                         firestoreSyncDiag.status === 'live'
-                          ? 'bg-emerald-50 text-emerald-800 border-emerald-300 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800'
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800'
                           : firestoreSyncDiag.status === 'permission-error'
-                            ? 'bg-red-50 text-red-800 border-red-300 dark:bg-red-950/50 dark:text-red-300 dark:border-red-800'
-                            : 'bg-amber-50 text-amber-800 border-amber-300 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800'
+                            ? 'bg-red-50 text-red-700 border-red-200 dark:bg-red-950/50 dark:text-red-300 dark:border-red-800'
+                            : 'bg-[#E0F2FE] text-[#0369A1] border-[#BAE6FD]'
                       }`}
                     >
                       <span
-                        className={`w-2 h-2 rounded-full ${
+                        className={`safar-pulse-ring w-2 h-2 rounded-full ${
                           firestoreSyncDiag.status === 'live'
-                            ? 'bg-emerald-500 animate-pulse'
+                            ? 'bg-emerald-500 text-emerald-400'
                             : firestoreSyncDiag.status === 'permission-error'
-                              ? 'bg-red-500'
-                              : 'bg-amber-500 animate-pulse'
+                              ? 'bg-red-500 text-red-400'
+                              : 'bg-[#0EA5E9] text-[#38BDF8]'
                         }`}
                       />
                       <span>
@@ -2856,7 +2601,7 @@ function AdminDashboard() {
                       )}
                     </span>
                   </div>
-                  <p className="text-xs font-bold text-slate-600 dark:text-slate-400 mt-0.5">
+                  <p className="text-xs font-bold text-[#64748B] dark:text-slate-400 mt-1">
                     Supabase Real-Time Customer Bookings (`public:bookings`), 1-Tap WhatsApp Dispatch, Chauffeur Allotment & Post-Trip GST Billing ({OFFICIAL_GSTIN})
                   </p>
                 </div>
@@ -2865,65 +2610,65 @@ function AdminDashboard() {
                   <button
                     type="button"
                     onClick={() => setActiveModule('abandoned-searches')}
-                    className="px-3 py-2 text-xs font-extrabold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    className="px-3.5 py-2 text-xs font-extrabold text-white bg-gradient-to-r from-[#0EA5E9] to-[#38BDF8] hover:from-[#0284C7] hover:to-[#0EA5E9] rounded-xl inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shadow-xs transition-all"
                   >
                     <Search className="w-3.5 h-3.5" />
-                    <span>Incomplete Searches (Leads)</span>
+                    <span>Leads / Incomplete Searches</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setActiveModule('gateways-apis')}
-                    className="px-3 py-2 text-xs font-extrabold text-slate-900 dark:text-emerald-300 bg-emerald-500/15 border-2 border-emerald-500/40 hover:bg-emerald-500/25 rounded-xl inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    className="px-3.5 py-2 text-xs font-extrabold text-[#0369A1] dark:text-[#38BDF8] bg-[#F0F9FF] border border-[#BAE6FD] hover:bg-[#E0F2FE] rounded-xl inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
                   >
-                    <MessageSquare className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                    <MessageSquare className="w-3.5 h-3.5 text-[#0EA5E9]" />
                     <span>WhatsApp API Settings (6 Templates)</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setActiveModule('bill-generator')}
-                    className="px-3 py-2 text-xs font-extrabold text-slate-900 dark:text-amber-300 bg-slate-200/80 dark:bg-amber-500/15 border-2 border-slate-300 dark:border-amber-500/40 hover:bg-slate-300/80 rounded-xl inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    className="px-3.5 py-2 text-xs font-extrabold text-[#0F172A] dark:text-slate-200 bg-white dark:bg-slate-800 border border-[#E2E8F0] hover:bg-[#F0F9FF] hover:border-[#7DD3FC] rounded-xl inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
                   >
-                    <Stamp className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                    <Stamp className="w-3.5 h-3.5 text-[#0EA5E9]" />
                     <span>Tax Invoice Studio</span>
                   </button>
                   <button
                     type="button"
                     onClick={handleSeedInitialOperationsData}
                     disabled={seedingData}
-                    className="px-3 py-2 text-xs font-bold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-slate-200 rounded-xl inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    className="px-3.5 py-2 text-xs font-bold text-[#0F172A] dark:text-slate-200 bg-[#F8FAFC] dark:bg-slate-800 border border-[#E2E8F0] dark:border-slate-700 hover:bg-[#F0F9FF] rounded-xl inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
                   >
                     <RefreshCw
-                      className={`w-3.5 h-3.5 ${seedingData ? 'animate-spin' : ''}`}
+                      className={`w-3.5 h-3.5 text-[#0EA5E9] ${seedingData ? 'animate-spin' : ''}`}
                     />
                     <span>{seedingData ? 'Refreshing...' : 'Refresh Live Bookings'}</span>
                   </button>
                   <button
                     type="button"
                     onClick={handleExportBookingsCsv}
-                    className="px-3 py-2 text-xs font-bold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-slate-200 rounded-xl inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    className="px-3.5 py-2 text-xs font-bold text-[#0F172A] dark:text-slate-200 bg-[#F8FAFC] dark:bg-slate-800 border border-[#E2E8F0] dark:border-slate-700 hover:bg-[#F0F9FF] rounded-xl inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
                   >
-                    <Download className="w-3.5 h-3.5" />
+                    <Download className="w-3.5 h-3.5 text-[#0EA5E9]" />
                     <span>Export Excel / CSV</span>
                   </button>
                 </div>
               </div>
 
               {/* Search, Date, Status Filters & Category Filters */}
-              <div className="bg-white dark:bg-slate-900 border-2 border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3">
+              <div className="safar-glass-card p-4 sm:p-5 space-y-3.5">
                 <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3">
                   <div className="relative flex-1 min-w-0">
-                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <Search className="w-4 h-4 text-[#0EA5E9] absolute left-3.5 top-1/2 -translate-y-1/2" />
                     <input
                       type="text"
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
                       placeholder="Search Booking ID (SIC2601), Customer Phone, Name, City, or Vehicle Plate..."
-                      className="w-full pl-9 pr-3 py-2.5 text-xs font-bold bg-slate-50 dark:bg-slate-950 border-2 border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-amber-500"
+                      className="w-full pl-10 pr-3.5 py-2.5 text-xs font-bold bg-[#F8FAFC] dark:bg-slate-950 border border-[#E2E8F0] dark:border-slate-700 rounded-xl text-[#0F172A] dark:text-slate-100 placeholder:text-[#64748B] focus:outline-none focus:border-[#38BDF8] focus:bg-white transition-colors"
                     />
                   </div>
 
                   {/* Category Filters: All, One-Way, Round-Trip, Local, Airport */}
-                  <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl overflow-x-auto">
+                  <div className="flex items-center gap-1 p-1 bg-[#F1F5F9] dark:bg-slate-800 rounded-xl overflow-x-auto border border-[#E2E8F0] dark:border-slate-700">
                     {(
                       [
                         'All',
@@ -2937,10 +2682,10 @@ function AdminDashboard() {
                         key={cat}
                         type="button"
                         onClick={() => setCategoryFilter(cat)}
-                        className={`px-3 py-1.5 text-xs font-extrabold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        className={`px-3 py-1.5 text-xs font-extrabold rounded-lg transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                           categoryFilter === cat
-                            ? 'bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950'
-                            : 'text-slate-700 dark:text-slate-300 hover:text-slate-900'
+                            ? 'bg-gradient-to-r from-[#0EA5E9] to-[#38BDF8] text-white shadow-2xs'
+                            : 'text-[#64748B] dark:text-slate-300 hover:text-[#0F172A]'
                         }`}
                       >
                         {cat === 'All' ? 'All Categories' : cat}
@@ -2951,7 +2696,7 @@ function AdminDashboard() {
                   <div className="flex items-center gap-2">
                     <label
                       htmlFor="pickup-date-filter"
-                      className="text-xs font-extrabold text-slate-700 dark:text-slate-300 whitespace-nowrap"
+                      className="text-xs font-extrabold text-[#64748B] dark:text-slate-300 whitespace-nowrap"
                     >
                       Pickup Date:
                     </label>
@@ -2960,7 +2705,7 @@ function AdminDashboard() {
                       type="date"
                       value={pickupDateFilter}
                       onChange={(e) => setPickupDateFilter(e.target.value)}
-                      className="px-2.5 py-1.5 text-xs font-mono font-bold border-2 border-slate-300 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                      className="px-3 py-1.5 text-xs font-mono font-bold border border-[#E2E8F0] dark:border-slate-700 rounded-xl bg-[#F8FAFC] dark:bg-slate-950 text-[#0F172A] dark:text-slate-100 focus:outline-none focus:border-[#38BDF8]"
                     />
                     {pickupDateFilter && (
                       <button
@@ -2974,8 +2719,8 @@ function AdminDashboard() {
                   </div>
                 </div>
 
-                {/* Status Filter Tabs: All, Pending Driver, Driver Allotted, Active, Completed, Cancelled */}
-                <div className="flex items-center gap-1.5 pt-2 border-t border-slate-200 dark:border-slate-800 overflow-x-auto">
+                {/* Status Filter Pill Tabs: All, Pending Driver, Driver Allotted, Active, Completed, Cancelled */}
+                <div className="flex items-center gap-2 pt-2.5 border-t border-[#E2E8F0] dark:border-slate-800 overflow-x-auto">
                   {(
                     [
                       'All',
@@ -2990,10 +2735,10 @@ function AdminDashboard() {
                       key={st}
                       type="button"
                       onClick={() => setStatusFilter(st)}
-                      className={`px-3.5 py-1.5 text-xs font-extrabold rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      className={`px-4 py-1.5 text-xs font-extrabold rounded-full transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                         statusFilter === st
-                          ? 'bg-amber-500 text-slate-950 shadow-xs'
-                          : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                          ? 'bg-gradient-to-r from-[#0EA5E9] to-[#38BDF8] text-white shadow-[0_4px_12px_-2px_rgba(14,165,233,0.35)]'
+                          : 'bg-[#F8FAFC] dark:bg-slate-800 text-[#64748B] dark:text-slate-300 border border-[#E2E8F0] dark:border-slate-700 hover:bg-[#F0F9FF] hover:text-[#0284C7] hover:border-[#BAE6FD]'
                       }`}
                     >
                       {st}
@@ -3004,31 +2749,35 @@ function AdminDashboard() {
 
               {/* Bookings Data Display (Mobile Cards + Desktop Table) */}
               {dataLoading ? (
-                <div className="bg-white dark:bg-slate-900 border-2 border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-3">
+                <div className="safar-glass-card p-6 space-y-3">
                   {[1, 2, 3].map((n) => (
                     <div
                       key={n}
-                      className="h-12 bg-slate-100 dark:bg-slate-800 animate-pulse rounded-lg"
+                      className="h-12 bg-[#F1F5F9] dark:bg-slate-800 animate-pulse rounded-xl"
                     />
                   ))}
                 </div>
               ) : filteredBookings.length === 0 ? (
-                <div className="bg-gradient-to-br from-white via-slate-50 to-slate-100 dark:from-slate-900 dark:via-slate-950 dark:to-slate-900 border-2 border-slate-300 dark:border-slate-800 rounded-2xl p-8 sm:p-10 text-center space-y-4 shadow-xs">
-                  <div className="w-12 h-12 rounded-2xl bg-amber-500/15 border-2 border-amber-500/40 text-amber-600 dark:text-amber-400 flex items-center justify-center mx-auto">
-                    <Car className="w-6 h-6" />
+                <div className="safar-glass-card p-8 sm:p-10 text-center space-y-4">
+                  <div className="w-14 h-14 rounded-2xl bg-[#E0F2FE] border border-[#BAE6FD] text-[#0284C7] dark:text-[#38BDF8] flex items-center justify-center mx-auto shadow-2xs">
+                    <Car className="w-6 h-6 safar-cab-cruise" />
                   </div>
                   <div className="space-y-1.5">
-                    <div className="inline-flex items-center gap-2 px-3 py-1 rounded-md bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 border border-emerald-500/30 text-[11px] font-mono font-extrabold">
+                    <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-[#F0F9FF] text-[#0284C7] dark:text-[#38BDF8] border border-[#BAE6FD] text-[11px] font-mono font-extrabold">
+                      <span className="relative flex h-2 w-2">
+                        <span className="safar-pulse-ring bg-[#38BDF8]" />
+                        <span className="relative inline-flex rounded-full h-2 w-2 bg-[#0EA5E9]" />
+                      </span>
                       <span>FRESH START READY • 0 OLD BOOKINGS</span>
                     </div>
-                    <h3 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-slate-100 font-display">
+                    <h3 className="text-base sm:text-lg font-extrabold text-[#0F172A] dark:text-slate-100 font-display">
                       {bookings.length === 0
                         ? 'All Old Bookings Cleared — Ready for New Live Travels Bookings'
                         : 'No customer bookings match your current filter'}
                     </h3>
-                    <p className="text-xs font-bold text-slate-600 dark:text-slate-400 max-w-lg mx-auto">
+                    <p className="text-xs font-bold text-[#64748B] dark:text-slate-400 max-w-lg mx-auto">
                       Every new cab booking from{' '}
-                      <strong className="text-slate-900 dark:text-white">
+                      <strong className="text-[#0F172A] dark:text-white">
                         safarindiacabs.com
                       </strong>{' '}
                       or your Admin Dispatch Desk will sync here live via Supabase (
@@ -3051,7 +2800,7 @@ function AdminDashboard() {
                         }));
                         setShowSyncIncomingModal(true);
                       }}
-                      className="px-4 py-2.5 text-xs font-extrabold text-slate-950 bg-amber-500 hover:bg-amber-400 rounded-xl inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+                      className="px-4 py-2.5 text-xs font-extrabold text-white bg-gradient-to-r from-[#0EA5E9] to-[#38BDF8] hover:from-[#0284C7] hover:to-[#0EA5E9] rounded-xl inline-flex items-center gap-1.5 cursor-pointer shadow-[0_4px_14px_-2px_rgba(14,165,233,0.4)] transition-all"
                     >
                       <Plus className="w-4 h-4 stroke-[2.5]" />
                       <span>+ Create First Live Booking</span>
@@ -3059,7 +2808,7 @@ function AdminDashboard() {
                     <button
                       type="button"
                       onClick={handleSeedInitialOperationsData}
-                      className="px-4 py-2.5 text-xs font-extrabold text-white bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
+                      className="px-4 py-2.5 text-xs font-extrabold text-[#0284C7] bg-[#F0F9FF] hover:bg-[#E0F2FE] border border-[#BAE6FD] rounded-xl inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                     >
                       <RefreshCw className="w-3.5 h-3.5" />
                       <span>Check Supabase Live Bookings</span>
@@ -3076,7 +2825,7 @@ function AdminDashboard() {
                           setStatusFilter('All');
                           setCategoryFilter('All');
                         }}
-                        className="px-4 py-2.5 text-xs font-extrabold text-slate-800 dark:text-slate-200 bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 rounded-xl cursor-pointer"
+                        className="px-4 py-2.5 text-xs font-extrabold text-[#64748B] bg-[#F1F5F9] hover:bg-[#E2E8F0] rounded-xl cursor-pointer transition-colors"
                       >
                         Reset All Filters
                       </button>
@@ -3085,47 +2834,62 @@ function AdminDashboard() {
                 </div>
               ) : (
                 <>
-                  {/* MOBILE DISPATCH CARDS VIEW (md:hidden) — Prevents any horizontal overflow on mobile screens */}
-                  <div className="md:hidden space-y-3">
+                  {/* MOBILE DISPATCH CARDS VIEW (md:hidden) — Frosted White & Silver with animated cab route strip */}
+                  <div className="md:hidden space-y-3.5">
                     {filteredBookings.map((booking) => {
                       const hasDriver = Boolean(
                         booking.driverName && booking.vehicleNumber
                       );
+                      const isLiveActiveTrip =
+                        booking.status === 'Driver Allotted' ||
+                        booking.status === 'Active' ||
+                        booking.status === 'Confirmed';
                       return (
                         <div
                           key={booking.bookingId}
-                          className="bg-white dark:bg-slate-900 border-2 border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3 shadow-xs"
+                          className="safar-glass-card safar-stat-lift p-4 space-y-3 relative overflow-hidden"
                         >
-                          {/* Top Row: ID, Date/Time & Status Badge */}
-                          <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-slate-200 dark:border-slate-800">
+                          {/* Subtle Animated Road-Line Strip on Active Trip Cards */}
+                          {isLiveActiveTrip && (
+                            <div className="h-1 w-full rounded-full bg-[#E0F2FE] overflow-hidden mb-1">
+                              <div className="h-full w-full safar-road-track" />
+                            </div>
+                          )}
+
+                          {/* Top Row: ID, Date/Time & Pill Status Tag */}
+                          <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-[#E2E8F0] dark:border-slate-800">
                             <div>
                               <div className="flex items-center gap-2">
-                                <span className="font-mono font-extrabold text-base text-slate-900 dark:text-white">
+                                <span className="font-mono font-extrabold text-base text-[#0F172A] dark:text-white">
                                   {booking.bookingCode || booking.bookingId}
                                 </span>
-                                <span className="px-2 py-0.5 rounded-md text-[11px] font-extrabold bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-amber-300">
+                                <span className="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-[#F0F9FF] dark:bg-slate-800 text-[#0284C7] dark:text-[#38BDF8] border border-[#BAE6FD]">
                                   {booking.vehicleTypeRaw || booking.vehicleCategory}
                                 </span>
                               </div>
-                              <div className="text-xs font-mono font-bold text-slate-600 dark:text-slate-400 mt-0.5">
+                              <div className="text-xs font-mono font-bold text-[#64748B] dark:text-slate-400 mt-0.5">
                                 {booking.pickupDatetime ||
                                   `${booking.pickupDate} · ${booking.pickupTime}`}
                               </div>
                             </div>
 
                             <span
-                              className={`px-2.5 py-1 rounded-lg text-xs font-mono font-extrabold ${
+                              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-mono font-extrabold border ${
                                 booking.status === 'Completed'
-                                  ? 'bg-emerald-100 text-emerald-900 dark:bg-emerald-950/70 dark:text-emerald-300'
-                                  : booking.status === 'Driver Allotted' ||
-                                      booking.status === 'Active' ||
-                                      booking.status === 'Confirmed'
-                                    ? 'bg-blue-100 text-blue-900 dark:bg-blue-950/70 dark:text-blue-300'
+                                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/70 dark:text-emerald-300'
+                                  : isLiveActiveTrip
+                                    ? 'bg-[#E0F2FE] text-[#0284C7] border-[#BAE6FD] dark:bg-sky-950/70 dark:text-[#38BDF8]'
                                     : booking.status === 'Cancelled'
-                                      ? 'bg-red-100 text-red-900 dark:bg-red-950/70 dark:text-red-300'
-                                      : 'bg-amber-100 text-amber-900 dark:bg-amber-950/70 dark:text-amber-300'
+                                      ? 'bg-red-50 text-red-800 border-red-200 dark:bg-red-950/70 dark:text-red-300'
+                                      : 'bg-[#F0F9FF] text-[#0369A1] border-[#BAE6FD] dark:bg-sky-950/50 dark:text-sky-300'
                               }`}
                             >
+                              {isLiveActiveTrip && (
+                                <span className="relative flex h-2 w-2">
+                                  <span className="safar-pulse-ring bg-[#38BDF8]" />
+                                  <span className="relative inline-flex rounded-full h-2 w-2 bg-[#0EA5E9]" />
+                                </span>
+                              )}
                               {booking.rawStatus ||
                                 (booking.status === 'Completed'
                                   ? 'COMPLETED'
@@ -3139,31 +2903,31 @@ function AdminDashboard() {
                           {/* Customer & Route */}
                           <div className="space-y-1.5 text-xs">
                             <div className="flex items-center justify-between gap-2">
-                              <span className="font-extrabold text-sm text-slate-900 dark:text-white">
+                              <span className="font-extrabold text-sm text-[#0F172A] dark:text-white">
                                 {booking.customerName}
                               </span>
-                              <span className="font-mono font-extrabold text-slate-800 dark:text-amber-400">
+                              <span className="font-mono font-extrabold text-[#0284C7] dark:text-[#38BDF8]">
                                 {booking.customerPhone}
                               </span>
                             </div>
-                            <div className="font-extrabold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-                              <MapPin className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                            <div className="font-extrabold text-[#0F172A] dark:text-slate-200 flex items-center gap-1.5">
+                              <MapPin className="w-3.5 h-3.5 text-[#0EA5E9] shrink-0" />
                               <span>
                                 {booking.pickupCity} → {booking.dropCity}
                               </span>
                             </div>
-                            <div className="font-mono font-bold text-slate-500 dark:text-slate-400">
+                            <div className="font-mono font-bold text-[#64748B] dark:text-slate-400">
                               {booking.tripType} · {booking.distanceKm} KM ({booking.tripDays}d)
                             </div>
                           </div>
 
                           {/* Fare & Chauffeur Box */}
-                          <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 grid grid-cols-2 gap-2 text-xs">
+                          <div className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-slate-950 border border-[#E2E8F0] dark:border-slate-800 grid grid-cols-2 gap-2 text-xs">
                             <div>
-                              <div className="text-[11px] font-bold text-slate-500">
+                              <div className="text-[11px] font-bold text-[#64748B]">
                                 Total Fare ({booking.paymentMode})
                               </div>
-                              <div className="font-mono font-extrabold text-sm text-slate-900 dark:text-white">
+                              <div className="font-mono font-extrabold text-sm text-[#0F172A] dark:text-white">
                                 {formatINR(booking.totalFare)}
                               </div>
                               <div className="font-mono font-bold text-[11px] text-emerald-700 dark:text-emerald-400">
@@ -3172,20 +2936,20 @@ function AdminDashboard() {
                               </div>
                             </div>
                             <div>
-                              <div className="text-[11px] font-bold text-slate-500">
+                              <div className="text-[11px] font-bold text-[#64748B]">
                                 Chauffeur & Cab
                               </div>
                               {hasDriver ? (
                                 <>
-                                  <div className="font-extrabold text-slate-900 dark:text-white truncate">
+                                  <div className="font-extrabold text-[#0F172A] dark:text-white truncate">
                                     {booking.driverName}
                                   </div>
-                                  <div className="font-mono font-bold text-[11px] text-amber-700 dark:text-amber-400 truncate">
+                                  <div className="font-mono font-bold text-[11px] text-[#0284C7] dark:text-[#38BDF8] truncate">
                                     {booking.vehicleNumber}
                                   </div>
                                 </>
                               ) : (
-                                <div className="font-extrabold text-amber-700 dark:text-amber-400 mt-0.5">
+                                <div className="font-extrabold text-[#0284C7] dark:text-[#38BDF8] mt-0.5">
                                   Pending Driver
                                 </div>
                               )}
@@ -3197,7 +2961,7 @@ function AdminDashboard() {
                             <button
                               type="button"
                               onClick={() => setAssignDriverTarget(booking)}
-                              className="flex-1 py-2 px-3 bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                              className="flex-1 py-2 px-3 bg-gradient-to-r from-[#0EA5E9] to-[#38BDF8] text-white rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs"
                             >
                               <UserPlus className="w-3.5 h-3.5" />
                               <span>Assign / Update Driver</span>
@@ -3218,7 +2982,7 @@ function AdminDashboard() {
                                 setBillGeneratorBookingTarget(booking);
                                 setActiveModule('bill-generator');
                               }}
-                              className="py-2 px-3 bg-amber-500/20 border border-amber-500/50 text-slate-900 dark:text-amber-300 rounded-xl text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                              className="py-2 px-3 bg-[#F0F9FF] border border-[#BAE6FD] text-[#0284C7] dark:text-[#38BDF8] rounded-xl text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer"
                             >
                               <Stamp className="w-3.5 h-3.5" />
                               <span>Custom Bill</span>
@@ -3227,9 +2991,9 @@ function AdminDashboard() {
                             <button
                               type="button"
                               onClick={() => setBookingDetailTarget(booking)}
-                              className="py-2 px-3 bg-slate-900 dark:bg-slate-800 text-white rounded-xl text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                              className="py-2 px-3 bg-[#F8FAFC] border border-[#E2E8F0] text-[#0F172A] dark:bg-slate-800 dark:text-white rounded-xl text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer"
                             >
-                              <ClipboardList className="w-3.5 h-3.5 text-amber-400" />
+                              <ClipboardList className="w-3.5 h-3.5 text-[#0EA5E9]" />
                               <span>Workflow</span>
                             </button>
 
@@ -3243,7 +3007,7 @@ function AdminDashboard() {
                               className={`py-2 px-3 rounded-xl text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer ${
                                 booking.status === 'Completed'
                                   ? 'bg-emerald-100 text-emerald-900 dark:bg-emerald-950/70 dark:text-emerald-300'
-                                  : 'bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200'
+                                  : 'bg-[#F1F5F9] dark:bg-slate-800 text-[#0F172A] dark:text-slate-200'
                               }`}
                             >
                               <FileText className="w-3.5 h-3.5" />
@@ -3284,50 +3048,64 @@ function AdminDashboard() {
                     })}
                   </div>
 
-                  {/* DESKTOP TABLE VIEW (hidden md:block) */}
-                  <div className="hidden md:block bg-white dark:bg-slate-900 border-2 border-slate-300 dark:border-slate-800 rounded-2xl overflow-hidden shadow-xs">
+                  {/* DESKTOP TABLE VIEW (hidden md:block) — Crisp Frosted White Card with Sky-Blue Tinted Header & Row Hover */}
+                  <div className="hidden md:block safar-glass-card overflow-hidden">
                     <div className="overflow-x-auto">
                       <table className="w-full text-xs">
                         <thead>
-                          <tr className="bg-gradient-to-r from-slate-200/90 via-slate-100 to-slate-200/90 dark:from-slate-900 dark:to-slate-900 text-slate-900 dark:text-white border-b-2 border-slate-300 dark:border-slate-800">
-                            <th className="py-3.5 px-4 text-left font-extrabold uppercase tracking-wider">
+                          <tr className="bg-gradient-to-r from-[#F0F9FF] via-[#F8FAFC] to-[#E0F2FE]/70 dark:from-slate-900 dark:to-slate-900 text-[#0F172A] dark:text-white border-b border-[#E2E8F0] dark:border-slate-800">
+                            <th className="py-4 px-4 text-left font-extrabold uppercase tracking-wider text-[11px] text-[#64748B] dark:text-slate-300">
                               Booking ID & Pickup
                             </th>
-                            <th className="py-3.5 px-4 text-left font-extrabold uppercase tracking-wider">
+                            <th className="py-4 px-4 text-left font-extrabold uppercase tracking-wider text-[11px] text-[#64748B] dark:text-slate-300">
                               Customer Details
                             </th>
-                            <th className="py-3.5 px-4 text-left font-extrabold uppercase tracking-wider">
+                            <th className="py-4 px-4 text-left font-extrabold uppercase tracking-wider text-[11px] text-[#64748B] dark:text-slate-300">
                               Route & Cab Class
                             </th>
-                            <th className="py-3.5 px-4 text-left font-extrabold uppercase tracking-wider">
+                            <th className="py-4 px-4 text-left font-extrabold uppercase tracking-wider text-[11px] text-[#64748B] dark:text-slate-300">
                               Assigned Chauffeur (My Rides)
                             </th>
-                            <th className="py-3.5 px-4 text-right font-extrabold uppercase tracking-wider">
+                            <th className="py-4 px-4 text-right font-extrabold uppercase tracking-wider text-[11px] text-[#64748B] dark:text-slate-300">
                               Fare & Advance Status
                             </th>
-                            <th className="py-3.5 px-4 text-left font-extrabold uppercase tracking-wider">
+                            <th className="py-4 px-4 text-left font-extrabold uppercase tracking-wider text-[11px] text-[#64748B] dark:text-slate-300">
                               Trip Status
                             </th>
-                            <th className="py-3.5 px-4 text-right font-extrabold uppercase tracking-wider">
+                            <th className="py-4 px-4 text-right font-extrabold uppercase tracking-wider text-[11px] text-[#64748B] dark:text-slate-300">
                               1-Tap WhatsApp & Billing Actions
                             </th>
                           </tr>
                         </thead>
-                        <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                        <tbody className="divide-y divide-[#E2E8F0] dark:divide-slate-800">
                           {filteredBookings.map((booking) => {
                             const hasDriver = Boolean(
                               booking.driverName && booking.vehicleNumber
                             );
+                            const isLiveActiveTrip =
+                              booking.status === 'Driver Allotted' ||
+                              booking.status === 'Active';
                             return (
                               <tr
                                 key={booking.bookingId}
-                                className="hover:bg-slate-50/90 dark:hover:bg-slate-800/40 transition-colors"
+                                className="hover:bg-[#F0F9FF]/75 dark:hover:bg-slate-800/40 transition-colors group"
                               >
                                 <td className="py-4 px-4 align-top">
-                                  <div className="font-mono font-extrabold text-slate-900 dark:text-white text-sm">
-                                    {booking.bookingCode || booking.bookingId}
+                                  <div className="flex items-center gap-2">
+                                    <span className="font-mono font-extrabold text-[#0F172A] dark:text-white text-sm">
+                                      {booking.bookingCode || booking.bookingId}
+                                    </span>
+                                    {booking.status === 'Pending' && (
+                                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-extrabold bg-[#E0F2FE] text-[#0284C7] border border-[#BAE6FD]">
+                                        <span className="relative flex h-1.5 w-1.5">
+                                          <span className="safar-pulse-ring bg-[#38BDF8]" />
+                                          <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-[#0EA5E9]" />
+                                        </span>
+                                        NEW
+                                      </span>
+                                    )}
                                   </div>
-                                  <div className="font-mono font-bold text-slate-600 dark:text-slate-400 mt-0.5">
+                                  <div className="font-mono font-bold text-[#64748B] dark:text-slate-400 mt-0.5">
                                     {booking.pickupDatetime ||
                                       `${booking.pickupDate} · ${booking.pickupTime}`}
                                   </div>
@@ -3336,7 +3114,7 @@ function AdminDashboard() {
                                     onClick={() =>
                                       setMyRidesPreviewTarget(booking)
                                     }
-                                    className="mt-1.5 text-amber-700 dark:text-amber-400 hover:underline font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                                    className="mt-1.5 text-[#0284C7] dark:text-[#38BDF8] hover:underline font-extrabold inline-flex items-center gap-1 cursor-pointer"
                                   >
                                     <Smartphone className="w-3.5 h-3.5" />
                                     <span>Customer My Rides View</span>
@@ -3344,42 +3122,56 @@ function AdminDashboard() {
                                 </td>
 
                                 <td className="py-4 px-4 align-top">
-                                  <div className="font-extrabold text-slate-900 dark:text-white text-sm">
+                                  <div className="font-extrabold text-[#0F172A] dark:text-white text-sm">
                                     {booking.customerName}
                                   </div>
-                                  <div className="font-mono font-bold text-slate-700 dark:text-slate-300 mt-0.5">
+                                  <div className="font-mono font-bold text-[#0284C7] dark:text-slate-300 mt-0.5">
                                     {booking.customerPhone}
                                   </div>
-                                  <div className="font-medium text-slate-500 dark:text-slate-400 truncate max-w-[180px]">
+                                  <div className="font-medium text-[#64748B] dark:text-slate-400 truncate max-w-[180px]">
                                     {booking.customerEmail}
                                   </div>
                                 </td>
 
                                 <td className="py-4 px-4 align-top">
-                                  <div className="font-extrabold text-slate-900 dark:text-white text-sm">
-                                    {booking.pickupCity} → {booking.dropCity}
+                                  <div className="font-extrabold text-[#0F172A] dark:text-white text-sm flex items-center gap-1.5">
+                                    <span>
+                                      {booking.pickupCity} → {booking.dropCity}
+                                    </span>
                                   </div>
-                                  <div className="font-bold text-amber-700 dark:text-amber-400 mt-0.5">
-                                    {booking.vehicleTypeRaw ||
-                                      booking.vehicleCategory}{' '}
-                                    · {booking.tripType}
+                                  <div className="mt-1 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#F0F9FF] dark:bg-slate-800 border border-[#BAE6FD] dark:border-slate-700 font-bold text-[#0284C7] dark:text-[#38BDF8] text-[11px]">
+                                    <Car className="w-3 h-3" />
+                                    <span>
+                                      {booking.vehicleTypeRaw ||
+                                        booking.vehicleCategory}{' '}
+                                      · {booking.tripType}
+                                    </span>
                                   </div>
-                                  <div className="font-mono font-bold text-slate-600 dark:text-slate-400 mt-0.5">
+                                  <div className="font-mono font-bold text-[#64748B] dark:text-slate-400 mt-1">
                                     {booking.distanceKm} KM · {booking.tripDays}d
                                     @ ₹{booking.perKmRate}/KM
                                   </div>
+                                  {isLiveActiveTrip && (
+                                    <div className="mt-1.5 h-1 w-28 rounded-full bg-[#E0F2FE] overflow-hidden">
+                                      <div className="h-full w-full safar-road-track" />
+                                    </div>
+                                  )}
                                 </td>
 
                                 <td className="py-4 px-4 align-top">
                                   {hasDriver ? (
                                     <div>
-                                      <div className="font-extrabold text-slate-900 dark:text-white">
-                                        {booking.driverName}
+                                      <div className="font-extrabold text-[#0F172A] dark:text-white flex items-center gap-1.5">
+                                        <span className="relative flex h-2 w-2">
+                                          <span className="safar-pulse-ring bg-emerald-400" />
+                                          <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
+                                        </span>
+                                        <span>{booking.driverName}</span>
                                       </div>
-                                      <div className="font-mono font-bold text-slate-700 dark:text-slate-300 mt-0.5">
+                                      <div className="font-mono font-bold text-[#64748B] dark:text-slate-300 mt-0.5">
                                         {booking.driverPhone}
                                       </div>
-                                      <div className="font-mono font-extrabold text-slate-900 dark:text-amber-300 mt-0.5">
+                                      <div className="font-mono font-extrabold text-[#0284C7] dark:text-[#38BDF8] mt-0.5">
                                         {booking.vehicleNumber} ·{' '}
                                         {booking.vehicleModel}
                                       </div>
@@ -3388,7 +3180,7 @@ function AdminDashboard() {
                                         onClick={() =>
                                           setAssignDriverTarget(booking)
                                         }
-                                        className="px-2.5 py-1 mt-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-amber-500 hover:text-slate-950 font-extrabold text-slate-800 dark:text-slate-200 inline-flex items-center gap-1 cursor-pointer transition-colors"
+                                        className="px-3 py-1.5 mt-1.5 rounded-xl bg-[#F0F9FF] hover:bg-[#0EA5E9] hover:text-white border border-[#BAE6FD] font-extrabold text-[#0284C7] inline-flex items-center gap-1.5 cursor-pointer transition-all"
                                       >
                                         <UserPlus className="w-3 h-3" />
                                         <span>Assign / Update Driver</span>
@@ -3396,37 +3188,40 @@ function AdminDashboard() {
                                     </div>
                                   ) : (
                                     <div className="space-y-1.5">
-                                      <div className="text-amber-700 dark:text-amber-400 font-extrabold">
-                                        Pending Driver Allotment
+                                      <div className="text-[#0284C7] dark:text-[#38BDF8] font-extrabold inline-flex items-center gap-1.5">
+                                        <span className="w-2 h-2 rounded-full bg-[#38BDF8] animate-pulse" />
+                                        <span>Pending Driver Allotment</span>
                                       </div>
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          setAssignDriverTarget(booking)
-                                        }
-                                        className="px-3 py-1.5 bg-slate-900 dark:bg-amber-500 hover:bg-slate-800 dark:hover:bg-amber-400 text-white dark:text-slate-950 rounded-lg font-extrabold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-                                      >
-                                        <UserPlus className="w-3.5 h-3.5" />
-                                        <span>Assign / Update Driver</span>
-                                      </button>
+                                      <div>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setAssignDriverTarget(booking)
+                                          }
+                                          className="px-3.5 py-1.5 bg-gradient-to-r from-[#0EA5E9] to-[#38BDF8] hover:from-[#0284C7] hover:to-[#0EA5E9] text-white rounded-xl font-extrabold inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shadow-[0_3px_10px_-2px_rgba(14,165,233,0.4)]"
+                                        >
+                                          <UserPlus className="w-3.5 h-3.5" />
+                                          <span>Assign / Update Driver</span>
+                                        </button>
+                                      </div>
                                     </div>
                                   )}
                                 </td>
 
                                 <td className="py-4 px-4 align-top text-right font-mono tabular-nums">
-                                  <div className="font-extrabold text-slate-900 dark:text-white text-base">
+                                  <div className="font-extrabold text-[#0F172A] dark:text-white text-base">
                                     {formatINR(booking.totalFare)}
                                   </div>
                                   <div className="font-bold text-emerald-700 dark:text-emerald-400 mt-0.5">
                                     {booking.paymentMode} · Adv{' '}
                                     {formatINR(booking.advancePaid)}
                                   </div>
-                                  <div className="font-bold text-slate-600 dark:text-slate-400 mt-0.5">
+                                  <div className="font-bold text-[#64748B] dark:text-slate-400 mt-0.5">
                                     Collect: {formatINR(booking.balanceAmount)}
                                   </div>
                                   {/* Post-Trip Billing Inputs: toll_charges & state_tax */}
                                   <div className="flex items-center justify-end gap-1.5 mt-1.5">
-                                    <label className="text-[10px] font-bold text-slate-500">
+                                    <label className="text-[10px] font-bold text-[#64748B]">
                                       Toll ₹
                                     </label>
                                     <input
@@ -3442,10 +3237,10 @@ function AdminDashboard() {
                                           });
                                         }
                                       }}
-                                      className="w-16 px-1.5 py-0.5 text-[11px] font-mono font-extrabold text-right bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded text-slate-900 dark:text-white"
+                                      className="w-16 px-1.5 py-0.5 text-[11px] font-mono font-extrabold text-right bg-[#F8FAFC] dark:bg-slate-950 border border-[#E2E8F0] dark:border-slate-700 rounded-lg text-[#0F172A] dark:text-white focus:outline-none focus:border-[#38BDF8]"
                                       title="Post-trip Toll Charges (auto-saves on blur)"
                                     />
-                                    <label className="text-[10px] font-bold text-slate-500">
+                                    <label className="text-[10px] font-bold text-[#64748B]">
                                       State ₹
                                     </label>
                                     <input
@@ -3461,7 +3256,7 @@ function AdminDashboard() {
                                           });
                                         }
                                       }}
-                                      className="w-16 px-1.5 py-0.5 text-[11px] font-mono font-extrabold text-right bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded text-slate-900 dark:text-white"
+                                      className="w-16 px-1.5 py-0.5 text-[11px] font-mono font-extrabold text-right bg-[#F8FAFC] dark:bg-slate-950 border border-[#E2E8F0] dark:border-slate-700 rounded-lg text-[#0F172A] dark:text-white focus:outline-none focus:border-[#38BDF8]"
                                       title="Post-trip State Permit Tax (auto-saves on blur)"
                                     />
                                   </div>
@@ -3470,17 +3265,22 @@ function AdminDashboard() {
                                 <td className="py-4 px-4 align-top">
                                   <div className="flex flex-wrap items-center gap-1.5">
                                     <span
-                                      className={`inline-block px-2.5 py-1 rounded-lg font-mono font-extrabold text-[11px] ${
+                                      className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full font-mono font-extrabold text-[11px] border ${
                                         booking.status === 'Completed'
-                                          ? 'bg-emerald-100 text-emerald-900 dark:bg-emerald-950/70 dark:text-emerald-300'
-                                          : booking.status === 'Driver Allotted' ||
-                                              booking.status === 'Active'
-                                            ? 'bg-blue-100 text-blue-900 dark:bg-blue-950/70 dark:text-blue-300'
+                                          ? 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/70 dark:text-emerald-300'
+                                          : isLiveActiveTrip
+                                            ? 'bg-[#E0F2FE] text-[#0284C7] border-[#BAE6FD] dark:bg-sky-950/70 dark:text-[#38BDF8]'
                                             : booking.status === 'Cancelled'
-                                              ? 'bg-red-100 text-red-900 dark:bg-red-950/70 dark:text-red-300'
-                                              : 'bg-amber-100 text-amber-900 dark:bg-amber-950/70 dark:text-amber-300'
+                                              ? 'bg-red-50 text-red-800 border-red-200 dark:bg-red-950/70 dark:text-red-300'
+                                              : 'bg-[#F0F9FF] text-[#0369A1] border-[#BAE6FD] dark:bg-sky-950/50 dark:text-sky-300'
                                       }`}
                                     >
+                                      {isLiveActiveTrip && (
+                                        <span className="relative flex h-2 w-2">
+                                          <span className="safar-pulse-ring bg-[#38BDF8]" />
+                                          <span className="relative inline-flex rounded-full h-2 w-2 bg-[#0EA5E9]" />
+                                        </span>
+                                      )}
                                       {booking.rawStatus ||
                                         (booking.status === 'Completed'
                                           ? 'COMPLETED'
@@ -3492,12 +3292,12 @@ function AdminDashboard() {
                                               ? 'CANCELLED'
                                               : 'CONFIRMED')}
                                     </span>
-                                    <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                                    <span className="text-[11px] font-bold text-[#64748B] dark:text-slate-400">
                                       ({booking.status})
                                     </span>
                                   </div>
                                   {/* 1-Click Status Progression Bar: Pending -> Driver Allotted -> Active -> Completed -> Cancelled */}
-                                  <div className="flex flex-wrap items-center gap-1 mt-1.5 max-w-[210px]">
+                                  <div className="flex flex-wrap items-center gap-1 mt-2 max-w-[215px]">
                                     {(
                                       [
                                         'Pending',
@@ -3513,17 +3313,17 @@ function AdminDashboard() {
                                         onClick={() =>
                                           handleStatusChange(booking, st)
                                         }
-                                        className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold border cursor-pointer ${
+                                        className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold border transition-all cursor-pointer ${
                                           booking.status === st
-                                            ? 'bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 border-slate-900 dark:border-amber-500'
-                                            : 'bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:border-amber-500'
+                                            ? 'bg-gradient-to-r from-[#0EA5E9] to-[#38BDF8] text-white border-[#0EA5E9] shadow-2xs'
+                                            : 'bg-[#F8FAFC] dark:bg-slate-950 text-[#64748B] dark:text-slate-300 border-[#E2E8F0] dark:border-slate-700 hover:border-[#38BDF8] hover:text-[#0284C7]'
                                         }`}
                                       >
                                         {st}
                                       </button>
                                     ))}
                                   </div>
-                                  <div className="font-bold text-slate-500 dark:text-slate-400 mt-1 text-[11px]">
+                                  <div className="font-bold text-[#64748B] dark:text-slate-400 mt-1 text-[11px]">
                                     {booking.status === 'Completed'
                                       ? `GST Inv Unlocked (${booking.invoiceNumber || 'Ready'})`
                                       : 'Locked: Unlocks on Completed'}
@@ -3536,7 +3336,7 @@ function AdminDashboard() {
                                     <button
                                       type="button"
                                       onClick={() => setWhatsAppTarget(booking)}
-                                      className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-extrabold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
+                                      className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-extrabold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shadow-2xs"
                                     >
                                       <MessageSquare className="w-3.5 h-3.5" />
                                       <span>1-Tap WhatsApp</span>
@@ -3549,7 +3349,7 @@ function AdminDashboard() {
                                         setBillGeneratorBookingTarget(booking);
                                         setActiveModule('bill-generator');
                                       }}
-                                      className="px-2.5 py-1.5 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-lg font-extrabold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
+                                      className="px-3 py-1.5 bg-[#F0F9FF] hover:bg-[#E0F2FE] text-[#0284C7] border border-[#BAE6FD] rounded-xl font-extrabold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
                                     >
                                       <Stamp className="w-3.5 h-3.5" />
                                       <span>Custom Bill</span>
@@ -3561,9 +3361,9 @@ function AdminDashboard() {
                                       onClick={() =>
                                         setBookingDetailTarget(booking)
                                       }
-                                      className="px-2.5 py-1.5 bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 text-white rounded-lg font-extrabold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
+                                      className="px-3 py-1.5 bg-white dark:bg-slate-800 hover:bg-[#F8FAFC] text-[#0F172A] dark:text-white border border-[#E2E8F0] dark:border-slate-700 rounded-xl font-extrabold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
                                     >
-                                      <ClipboardList className="w-3.5 h-3.5 text-amber-400" />
+                                      <ClipboardList className="w-3.5 h-3.5 text-[#0EA5E9]" />
                                       <span>9-Stage Workflow</span>
                                     </button>
 
@@ -3575,10 +3375,10 @@ function AdminDashboard() {
                                           ? setInvoiceTarget(booking)
                                           : setMyRidesPreviewTarget(booking)
                                       }
-                                      className={`px-2.5 py-1.5 rounded-lg font-extrabold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
+                                      className={`px-3 py-1.5 rounded-xl font-extrabold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
                                         booking.status === 'Completed'
                                           ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                                          : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-900 dark:text-slate-100'
+                                          : 'bg-[#F8FAFC] dark:bg-slate-800 hover:bg-[#F0F9FF] text-[#64748B] hover:text-[#0284C7] border border-[#E2E8F0]'
                                       }`}
                                       title={
                                         booking.status === 'Completed'
@@ -3604,9 +3404,9 @@ function AdminDashboard() {
                                               'Completed'
                                             )
                                           }
-                                          className="px-2.5 py-1.5 bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 text-white rounded-lg font-extrabold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
+                                          className="px-3 py-1.5 bg-gradient-to-r from-[#0EA5E9] to-[#38BDF8] hover:from-[#0284C7] hover:to-[#0EA5E9] text-white rounded-xl font-extrabold inline-flex items-center gap-1 transition-all cursor-pointer whitespace-nowrap shadow-2xs"
                                         >
-                                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                                          <CheckCircle2 className="w-3.5 h-3.5" />
                                           <span>Mark Completed</span>
                                         </button>
                                       )}
@@ -3620,7 +3420,7 @@ function AdminDashboard() {
                                             'Cancelled'
                                           )
                                         }
-                                        className="font-bold text-slate-500 hover:text-red-600 dark:hover:text-red-400 inline-flex items-center gap-1 text-xs cursor-pointer pt-0.5"
+                                        className="font-bold text-[#64748B] hover:text-red-600 dark:hover:text-red-400 inline-flex items-center gap-1 text-xs cursor-pointer pt-0.5"
                                       >
                                         <XCircle className="w-3 h-3" />
                                         <span>Cancel</span>
@@ -4657,33 +4457,33 @@ function AdminDashboard() {
           )}
 
           {/* Official Footer with Correct GSTIN 07DQHPA3025F1ZD */}
-          <footer className="pt-6 pb-4 border-t-2 border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs font-bold text-slate-600 dark:text-slate-400">
+          <footer className="pt-6 pb-4 border-t border-[#E2E8F0] dark:border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs font-bold text-[#64748B] dark:text-slate-400">
             <div className="flex items-center gap-2 text-center sm:text-left">
               <img
                 src={OFFICIAL_LOGO_URL}
                 alt="SafarIndiaCabs Logo"
-                className="w-7 h-7 object-contain rounded bg-white border border-slate-300 p-0.5 shrink-0"
+                className="w-7 h-7 object-contain rounded-lg bg-white border border-[#E2E8F0] p-0.5 shrink-0"
               />
-              <span>
+              <span className="text-[#0F172A] dark:text-slate-200 font-extrabold">
                 Safar India Cabs · A1 Cab Services • N. India (admin.safarindiacabs.com)
               </span>
             </div>
-            <div className="font-mono font-extrabold text-slate-900 dark:text-amber-400 text-center sm:text-right">
+            <div className="font-mono font-extrabold text-[#0284C7] dark:text-[#38BDF8] text-center sm:text-right">
               Proprietor: Aman Mishra · GSTIN: {OFFICIAL_GSTIN} · SAC: 996412 · Helpline & WhatsApp: +91 9570571516 · H NO 143 STREET 4 JHARODA MAJRA NORTH DELHI BURARI 110084
             </div>
           </footer>
         </main>
       </div>
 
-      {/* Mobile Bottom Navigation Bar — Light + Silver Surface */}
-      <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-gradient-to-r from-slate-100 via-white to-slate-200 dark:from-slate-900 dark:to-slate-900 text-slate-900 dark:text-white border-t-2 border-slate-300 dark:border-amber-500 grid grid-cols-5 py-2 px-1 text-xs shadow-lg">
+      {/* Mobile Bottom Navigation Bar — Frosted White, Silver & Light Sky Blue Surface */}
+      <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md text-[#0F172A] dark:text-white border-t border-[#E2E8F0] dark:border-slate-800 grid grid-cols-5 py-2 px-1 text-xs shadow-[0_-4px_20px_rgba(14,165,233,0.08)]">
         <button
           type="button"
           onClick={() => setActiveModule('control-room')}
-          className={`flex flex-col items-center gap-1 py-1 rounded-lg ${
+          className={`flex flex-col items-center gap-1 py-1 rounded-xl ${
             activeModule === 'control-room'
-              ? 'text-amber-600 dark:text-amber-400 font-extrabold'
-              : 'text-slate-600 dark:text-slate-300 font-bold'
+              ? 'text-[#0EA5E9] font-extrabold bg-[#F0F9FF]'
+              : 'text-[#64748B] dark:text-slate-300 font-bold'
           }`}
         >
           <LayoutGrid className="w-4 h-4" />
@@ -4692,10 +4492,10 @@ function AdminDashboard() {
         <button
           type="button"
           onClick={() => setActiveModule('bill-generator')}
-          className={`flex flex-col items-center gap-1 py-1 rounded-lg ${
+          className={`flex flex-col items-center gap-1 py-1 rounded-xl ${
             activeModule === 'bill-generator'
-              ? 'text-amber-600 dark:text-amber-400 font-extrabold'
-              : 'text-slate-600 dark:text-slate-300 font-bold'
+              ? 'text-[#0EA5E9] font-extrabold bg-[#F0F9FF]'
+              : 'text-[#64748B] dark:text-slate-300 font-bold'
           }`}
         >
           <Stamp className="w-4 h-4" />
@@ -4704,10 +4504,10 @@ function AdminDashboard() {
         <button
           type="button"
           onClick={() => setActiveModule('customers')}
-          className={`flex flex-col items-center gap-1 py-1 rounded-lg ${
+          className={`flex flex-col items-center gap-1 py-1 rounded-xl ${
             activeModule === 'customers'
-              ? 'text-amber-600 dark:text-amber-400 font-extrabold'
-              : 'text-slate-600 dark:text-slate-300 font-bold'
+              ? 'text-[#0EA5E9] font-extrabold bg-[#F0F9FF]'
+              : 'text-[#64748B] dark:text-slate-300 font-bold'
           }`}
         >
           <Users className="w-4 h-4" />
@@ -4716,10 +4516,10 @@ function AdminDashboard() {
         <button
           type="button"
           onClick={() => setActiveModule('gateways-apis')}
-          className={`flex flex-col items-center gap-1 py-1 rounded-lg ${
+          className={`flex flex-col items-center gap-1 py-1 rounded-xl ${
             activeModule === 'gateways-apis'
-              ? 'text-amber-600 dark:text-amber-400 font-extrabold'
-              : 'text-slate-600 dark:text-slate-300 font-bold'
+              ? 'text-[#0EA5E9] font-extrabold bg-[#F0F9FF]'
+              : 'text-[#64748B] dark:text-slate-300 font-bold'
           }`}
         >
           <Globe className="w-4 h-4" />
@@ -4728,10 +4528,10 @@ function AdminDashboard() {
         <button
           type="button"
           onClick={() => setActiveModule('security-apk')}
-          className={`flex flex-col items-center gap-1 py-1 rounded-lg ${
+          className={`flex flex-col items-center gap-1 py-1 rounded-xl ${
             activeModule === 'security-apk'
-              ? 'text-amber-600 dark:text-amber-400 font-extrabold'
-              : 'text-slate-600 dark:text-slate-300 font-bold'
+              ? 'text-[#0EA5E9] font-extrabold bg-[#F0F9FF]'
+              : 'text-[#64748B] dark:text-slate-300 font-bold'
           }`}
         >
           <Package className="w-4 h-4" />
@@ -4818,21 +4618,21 @@ function AdminDashboard() {
       )}
 
       {showSyncIncomingModal && (
-        <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-          <div className="bg-white dark:bg-slate-900 border-2 border-slate-300 dark:border-slate-700 rounded-2xl max-w-2xl w-full overflow-hidden shadow-2xl my-6">
-            <div className="flex items-center justify-between px-5 py-4 bg-gradient-to-r from-slate-100 via-white to-slate-200 dark:from-slate-900 dark:to-slate-900 border-b-2 border-slate-300 dark:border-slate-800">
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+          <div className="safar-modal-content bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-700 rounded-2xl max-w-2xl w-full overflow-hidden shadow-2xl my-6">
+            <div className="flex items-center justify-between px-5 py-4 bg-gradient-to-r from-[#F0F9FF] via-white to-[#F8FAFC] dark:from-slate-900 dark:to-slate-900 border-b border-[#E2E8F0] dark:border-slate-800">
               <div>
-                <h2 className="text-base font-extrabold text-slate-900 dark:text-white font-display">
+                <h2 className="text-base font-extrabold text-[#0F172A] dark:text-white font-display">
                   Sync Incoming Customer Booking (Website / WhatsApp / App)
                 </h2>
-                <p className="text-xs font-bold text-slate-600 dark:text-slate-400">
-                  Sync a live customer booking from safarindiacabs.com or WhatsApp notification directly into Control Room & Firestore
+                <p className="text-xs font-bold text-[#64748B] dark:text-slate-400">
+                  Sync a live customer booking from safarindiacabs.com or WhatsApp notification directly into Control Room & Supabase
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setShowSyncIncomingModal(false)}
-                className="p-1.5 text-slate-500 hover:text-slate-900 dark:hover:text-white rounded-lg cursor-pointer"
+                className="p-1.5 text-[#64748B] hover:text-[#0F172A] dark:hover:text-white rounded-lg cursor-pointer"
               >
                 <XCircle className="w-5 h-5" />
               </button>

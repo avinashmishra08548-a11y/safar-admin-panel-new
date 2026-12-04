@@ -327,27 +327,27 @@ export const AssignDriverModal: React.FC<AssignDriverModalProps> = ({
   const driverDutyWhatsAppText = `*SAFAR INDIA CABS - NEW PICKUP DUTY SLIP*\n*Booking ID:* ${booking.bookingId}\n*Customer:* ${booking.customerName} (${booking.customerPhone})\n*Pickup:* ${booking.pickupCity} (${booking.pickupDate} at ${booking.pickupTime})\n*Drop:* ${booking.dropCity}\n*Trip Type:* ${booking.tripType} (${booking.distanceKm} KM)\n*Vehicle:* ${vehicleNumber || 'Assigned Cab'} (${vehicleModel})\n*Toll Tax:* ${formatINR(liveFareCalc.cleanToll)} | *State Tax:* ${formatINR(liveFareCalc.cleanState)}\n*Collect Balance from Customer:* ${formatINR(liveFareCalc.balanceAmount)}\n\nPlease reply *ACCEPTED* to Admin Control Room (+91 9570571516).`;
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-      <div className="bg-white dark:bg-slate-900 border-2 border-slate-300 dark:border-slate-700 rounded-2xl max-w-5xl w-full overflow-hidden shadow-2xl my-6">
-        {/* Header — Premium Light + Silver */}
-        <div className="flex items-center justify-between px-6 py-4 bg-gradient-to-r from-slate-100 via-white to-slate-200 dark:from-slate-900 dark:to-slate-900 text-slate-900 dark:text-white border-b-2 border-slate-300 dark:border-slate-800">
+    <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+      <div className="safar-modal-content bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-700 rounded-2xl max-w-5xl w-full overflow-hidden shadow-[0_24px_60px_-15px_rgba(14,165,233,0.22)] my-6">
+        {/* Header — Crisp White, Silver & Light Sky Blue (Aashmani) */}
+        <div className="flex items-center justify-between px-6 py-4 bg-gradient-to-r from-[#F0F9FF] via-white to-[#F8FAFC] dark:from-slate-900 dark:to-slate-900 text-[#0F172A] dark:text-white border-b border-[#E2E8F0] dark:border-slate-800">
           <div>
             <div className="flex items-center gap-2">
-              <h2 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white font-display">
+              <h2 className="text-base sm:text-lg font-extrabold text-[#0F172A] dark:text-white font-display">
                 Assign / Update Driver · {booking.bookingId}
               </h2>
-              <span className="px-2 py-0.5 rounded-md text-[11px] font-extrabold bg-amber-500/20 text-amber-800 dark:text-amber-300 border border-amber-500/40">
+              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-[#E0F2FE] text-[#0284C7] dark:text-[#38BDF8] border border-[#BAE6FD]">
                 CONFIRMED → DRIVER_ASSIGNED → COMPLETED
               </span>
             </div>
-            <p className="text-xs font-bold text-slate-600 dark:text-slate-300 mt-0.5">
+            <p className="text-xs font-bold text-[#64748B] dark:text-slate-300 mt-0.5">
               Update row in Supabase bookings (status = &apos;DRIVER_ASSIGNED&apos;) and invoke Edge Function <code>whatsapp-service</code> (<code>action: &apos;DRIVER_ASSIGNED&apos;</code>)
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white rounded-lg transition-colors cursor-pointer"
+            className="p-1.5 text-[#64748B] dark:text-slate-300 hover:text-[#0F172A] dark:hover:text-white rounded-xl hover:bg-[#F0F9FF] transition-colors cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
@@ -616,18 +616,18 @@ export const AssignDriverModal: React.FC<AssignDriverModalProps> = ({
             </div>
 
             {/* Actions */}
-            <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-200 dark:border-slate-800">
+            <div className="flex items-center justify-end gap-3 pt-2 border-t border-[#E2E8F0] dark:border-slate-800">
               <button
                 type="button"
                 onClick={onClose}
-                className="px-4 py-2 text-xs font-extrabold text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 rounded-xl cursor-pointer"
+                className="px-4 py-2 text-xs font-extrabold text-[#64748B] dark:text-slate-300 bg-[#F8FAFC] dark:bg-slate-800 hover:bg-[#F1F5F9] border border-[#E2E8F0] rounded-xl cursor-pointer transition-colors"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={saving}
-                className="px-5 py-2.5 text-xs font-extrabold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 rounded-xl inline-flex items-center gap-1.5 shadow-sm cursor-pointer"
+                className="px-5 py-2.5 text-xs font-extrabold text-white bg-gradient-to-r from-[#0EA5E9] to-[#38BDF8] hover:from-[#0284C7] hover:to-[#0EA5E9] disabled:opacity-50 rounded-xl inline-flex items-center gap-1.5 shadow-[0_4px_14px_-2px_rgba(14,165,233,0.45)] cursor-pointer transition-all"
               >
                 <MessageSquare className="w-4 h-4" />
                 <span>
