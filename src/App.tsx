@@ -766,6 +766,12 @@ function AdminDashboard() {
         ? clampNumber(driverDetails.driverAllowance, 0, 500000)
         : target.driverAllowance;
 
+    const deltaTaxable =
+      nextToll -
+      (target.tollTax || 0) +
+      (nextStateTax - (target.stateTax || 0)) +
+      (nextDa - (target.driverAllowance || 0));
+
     const taxable = Math.max(
       0,
       target.baseFare +
@@ -776,7 +782,11 @@ function AdminDashboard() {
         (target.marketDiscount || 0)
     );
     const nextGst = Math.round(taxable * 0.05);
-    const nextTotalFare = taxable + nextGst;
+    const rawRecomputedTotal = taxable + nextGst;
+    const nextTotalFare = Math.max(
+      rawRecomputedTotal,
+      (target.totalFare || 0) + Math.round(deltaTaxable * 1.05)
+    );
     const isCompleting = nextStatus === 'Completed';
     const nextAdvancePaid = isCompleting ? nextTotalFare : target.advancePaid;
     const nextBalance = isCompleting
@@ -784,14 +794,14 @@ function AdminDashboard() {
       : Math.max(0, nextTotalFare - target.advancePaid);
     const nextInvoiceNo = isCompleting
       ? target.invoiceNumber ||
-        `INV-SIC-2611-${target.bookingId.replace('SIC', '')}`
+        `INV-SIC${target.bookingId.replace(/^SIC-?/i, '')}`
       : target.invoiceNumber;
 
     const nextWorkflowStage =
       nextStatus === 'Completed'
         ? 'Trip Completed'
         : nextStatus === 'Active'
-          ? 'Trip Started'
+          ? 'Driver Reached Pickup'
           : nextStatus === 'Driver Allotted' || nextStatus === 'Confirmed'
             ? 'Driver Assigned'
             : nextStatus === 'Cancelled'
@@ -854,7 +864,7 @@ function AdminDashboard() {
     const isCompleting = nextStatus === 'Completed';
     const generatedInvoiceNo = isCompleting
       ? booking.invoiceNumber ||
-        `INV-SIC-2611-${booking.bookingId.replace('SIC', '')}`
+        `INV-SIC${booking.bookingId.replace(/^SIC-?/i, '')}`
       : booking.invoiceNumber;
 
     const updatedAdvancePaid = isCompleting
@@ -865,12 +875,14 @@ function AdminDashboard() {
       nextStatus === 'Completed'
         ? 'Trip Completed'
         : nextStatus === 'Active'
-          ? 'Trip Started'
-          : nextStatus === 'Driver Allotted' || nextStatus === 'Confirmed'
+          ? 'Driver Reached Pickup'
+          : nextStatus === 'Driver Allotted'
             ? 'Driver Assigned'
-            : nextStatus === 'Cancelled'
-              ? 'Admin Cancelled'
-              : 'Requested';
+            : nextStatus === 'Confirmed'
+              ? 'Confirmed'
+              : nextStatus === 'Cancelled'
+                ? 'Admin Cancelled'
+                : 'Requested';
 
     const updatedRecord: Booking = {
       ...booking,
@@ -922,6 +934,9 @@ function AdminDashboard() {
       500000
     );
 
+    const deltaTax =
+      nextToll - (booking.tollTax || 0) + (nextState - (booking.stateTax || 0));
+
     const taxable = Math.max(
       0,
       booking.baseFare +
@@ -932,7 +947,11 @@ function AdminDashboard() {
         (booking.marketDiscount || 0)
     );
     const nextGst = Math.round(taxable * 0.05);
-    const nextTotal = taxable + nextGst;
+    const rawRecomputedTotal = taxable + nextGst;
+    const nextTotal = Math.max(
+      rawRecomputedTotal,
+      (booking.totalFare || 0) + Math.round(deltaTax * 1.05)
+    );
     const isCompleting = nextStatus === 'Completed';
     const nextAdvance = isCompleting ? nextTotal : booking.advancePaid;
     const nextBalance = isCompleting
@@ -940,7 +959,7 @@ function AdminDashboard() {
       : Math.max(0, nextTotal - booking.advancePaid);
     const nextInvoiceNo = isCompleting
       ? booking.invoiceNumber ||
-        `INV-SIC-2611-${booking.bookingId.replace('SIC', '')}`
+        `INV-SIC${booking.bookingId.replace(/^SIC-?/i, '')}`
       : booking.invoiceNumber;
 
     const updatedRecord: Booking = {
@@ -950,12 +969,14 @@ function AdminDashboard() {
         nextStatus === 'Completed'
           ? 'Trip Completed'
           : nextStatus === 'Active'
-            ? 'Trip Started'
-            : nextStatus === 'Driver Allotted' || nextStatus === 'Confirmed'
+            ? 'Driver Reached Pickup'
+            : nextStatus === 'Driver Allotted'
               ? 'Driver Assigned'
-              : nextStatus === 'Cancelled'
-                ? 'Admin Cancelled'
-                : 'Requested',
+              : nextStatus === 'Confirmed'
+                ? 'Confirmed'
+                : nextStatus === 'Cancelled'
+                  ? 'Admin Cancelled'
+                  : 'Requested',
       tollTax: nextToll,
       stateTax: nextState,
       gstAmount: nextGst,
@@ -2834,7 +2855,7 @@ function AdminDashboard() {
                 </div>
               ) : (
                 <>
-                  {/* MOBILE DISPATCH CARDS VIEW (md:hidden) — Frosted White & Silver with animated cab route strip */}
+                  {/* MOBILE DISPATCH CARDS VIEW (md:hidden) — Full Customer Ride Details Matching safarindiacabs.com My Rides */}
                   <div className="md:hidden space-y-3.5">
                     {filteredBookings.map((booking) => {
                       const hasDriver = Boolean(
@@ -2844,115 +2865,231 @@ function AdminDashboard() {
                         booking.status === 'Driver Allotted' ||
                         booking.status === 'Active' ||
                         booking.status === 'Confirmed';
+                      const voucherCode =
+                        booking.voucherCode ||
+                        `VCR-${booking.bookingCode || booking.bookingId}`;
+                      const ridePin = booking.ridePin || '3551';
+                      const shortTripCode = booking.tripType
+                        .toLowerCase()
+                        .includes('one')
+                        ? 'ONEWAY'
+                        : booking.tripType.toLowerCase().includes('local')
+                          ? 'LOCAL'
+                          : booking.tripType.toLowerCase().includes('airport')
+                            ? 'AIRPORT'
+                            : 'ROUNDTRIP';
+                      const currentStep =
+                        booking.status === 'Completed'
+                          ? 4
+                          : booking.status === 'Active'
+                            ? 3
+                            : hasDriver || booking.status === 'Driver Allotted'
+                              ? 2
+                              : 1;
+
                       return (
                         <div
                           key={booking.bookingId}
                           className="safar-glass-card safar-stat-lift p-4 space-y-3 relative overflow-hidden"
                         >
-                          {/* Subtle Animated Road-Line Strip on Active Trip Cards */}
-                          {isLiveActiveTrip && (
-                            <div className="h-1 w-full rounded-full bg-[#E2E6EE] overflow-hidden mb-1">
-                              <div className="h-full w-full safar-road-track" />
-                            </div>
-                          )}
-
-                          {/* Top Row: ID, Date/Time & Pill Status Tag */}
-                          <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-[#E2E8F0] dark:border-slate-800">
-                            <div>
-                              <div className="flex items-center gap-2">
-                                <span className="font-mono font-extrabold text-base text-[#0F172A] dark:text-white">
+                          {/* Top Row: ID · Voucher Code · Boarding PIN Badge */}
+                          <div className="space-y-1.5 pb-3 border-b border-slate-200 dark:border-slate-800">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="font-mono font-extrabold text-base text-slate-900 dark:text-white">
                                   {booking.bookingCode || booking.bookingId}
                                 </span>
-                                <span className="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-[#F1F3F7] dark:bg-slate-800 text-[#1E232A] dark:text-[#64748B] border border-[#C4CBD6]">
-                                  {booking.vehicleTypeRaw || booking.vehicleCategory}
+                                <span className="text-slate-400">·</span>
+                                <span className="font-mono font-bold text-xs text-slate-600 dark:text-slate-300">
+                                  {voucherCode}
                                 </span>
                               </div>
-                              <div className="text-xs font-mono font-bold text-[#64748B] dark:text-slate-400 mt-0.5">
-                                {booking.pickupDatetime ||
-                                  `${booking.pickupDate} · ${booking.pickupTime}`}
-                              </div>
+                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300 font-mono font-extrabold text-xs">
+                                <span>🔑 PIN {ridePin}</span>
+                              </span>
                             </div>
 
-                            <span
-                              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-mono font-extrabold border ${
-                                booking.status === 'Completed'
-                                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/70 dark:text-emerald-300'
-                                  : isLiveActiveTrip
-                                    ? 'bg-[#E2E6EE] text-[#1E232A] border-[#C4CBD6] dark:bg-sky-950/70 dark:text-[#64748B]'
+                            <div className="flex items-center justify-between gap-2 text-xs">
+                              <span className="font-mono font-bold text-slate-500 dark:text-slate-400">
+                                {booking.pickupDate} · {booking.pickupTime}
+                              </span>
+                              <span className="font-extrabold text-sky-800 dark:text-sky-300">
+                                {booking.paymentMode === 'Full Paid'
+                                  ? `100% Paid · ${formatINR(booking.advancePaid)}`
+                                  : `20% Advance Paid · ${formatINR(booking.advancePaid)}`}
+                              </span>
+                            </div>
+
+                            <div className="flex items-center justify-between gap-2 pt-1">
+                              <span
+                                className={`inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full text-[11px] font-extrabold border ${
+                                  booking.status === 'Completed'
+                                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
                                     : booking.status === 'Cancelled'
-                                      ? 'bg-red-50 text-red-800 border-red-200 dark:bg-red-950/70 dark:text-red-300'
-                                      : 'bg-[#F1F3F7] text-[#1E232A] border-[#C4CBD6] dark:bg-sky-950/50 dark:text-sky-300'
-                              }`}
-                            >
-                              {isLiveActiveTrip && (
-                                <span className="relative flex h-2 w-2">
-                                  <span className="safar-pulse-ring bg-[#64748B]" />
-                                  <span className="relative inline-flex rounded-full h-2 w-2 bg-[#272D37]" />
+                                      ? 'bg-red-50 text-red-800 border-red-200'
+                                      : 'bg-sky-50 text-sky-900 border-sky-200 dark:bg-sky-950/60 dark:text-sky-200'
+                                }`}
+                              >
+                                {isLiveActiveTrip && (
+                                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                                )}
+                                <span>
+                                  {booking.status === 'Completed'
+                                    ? 'Completed'
+                                    : hasDriver ||
+                                        booking.status === 'Driver Allotted'
+                                      ? 'Driver Assigned · Upcoming'
+                                      : 'Confirmed · Upcoming'}
                                 </span>
-                              )}
-                              {booking.rawStatus ||
-                                (booking.status === 'Completed'
-                                  ? 'COMPLETED'
-                                  : booking.status === 'Driver Allotted' ||
-                                      booking.status === 'Active'
-                                    ? 'DRIVER_ASSIGNED'
-                                    : 'CONFIRMED')}
-                            </span>
+                              </span>
+
+                              <button
+                                type="button"
+                                onClick={() => setMyRidesPreviewTarget(booking)}
+                                className="text-[11px] font-extrabold text-amber-700 dark:text-amber-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Smartphone className="w-3.5 h-3.5" />
+                                <span>Full My Rides View</span>
+                              </button>
+                            </div>
                           </div>
 
-                          {/* Customer & Route */}
+                          {/* 4-Step Progress Bar (1. Confirmed -> 2. Driver Assigned -> 3. Pickup Ready -> 4. Completed) */}
+                          <div className="grid grid-cols-4 gap-1.5 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center">
+                            {[
+                              { step: 1, label: 'Confirmed' },
+                              { step: 2, label: 'Driver Assigned' },
+                              { step: 3, label: 'Pickup Ready' },
+                              { step: 4, label: 'Completed' },
+                            ].map((s) => {
+                              const done =
+                                currentStep > s.step ||
+                                (s.step === 1 && currentStep >= 1) ||
+                                (s.step === 4 &&
+                                  booking.status === 'Completed');
+                              const active =
+                                (s.step === 2 && currentStep === 1) ||
+                                (s.step === 3 && currentStep === 2) ||
+                                (s.step === 4 && currentStep === 3);
+                              return (
+                                <div
+                                  key={s.step}
+                                  className="flex flex-col items-center gap-0.5"
+                                >
+                                  <span
+                                    className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-extrabold ${
+                                      done
+                                        ? 'bg-emerald-600 text-white'
+                                        : active
+                                          ? 'bg-amber-500 text-slate-950'
+                                          : 'bg-white dark:bg-slate-800 text-slate-400 border border-slate-300 dark:border-slate-700'
+                                    }`}
+                                  >
+                                    {done ? '✓' : s.step}
+                                  </span>
+                                  <span className="text-[10px] font-bold text-slate-700 dark:text-slate-300 leading-tight">
+                                    {s.label}
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          </div>
+
+                          {/* Customer, Route, Vehicle & Billed Distance */}
                           <div className="space-y-1.5 text-xs">
                             <div className="flex items-center justify-between gap-2">
-                              <span className="font-extrabold text-sm text-[#0F172A] dark:text-white">
+                              <span className="font-extrabold text-sm text-slate-900 dark:text-white">
                                 {booking.customerName}
                               </span>
-                              <span className="font-mono font-extrabold text-[#1E232A] dark:text-[#64748B]">
+                              <span className="font-mono font-extrabold text-slate-800 dark:text-amber-400">
                                 {booking.customerPhone}
                               </span>
                             </div>
-                            <div className="font-extrabold text-[#0F172A] dark:text-slate-200 flex items-center gap-1.5">
-                              <MapPin className="w-3.5 h-3.5 text-[#272D37] shrink-0" />
-                              <span>
-                                {booking.pickupCity} → {booking.dropCity}
-                              </span>
+                            <div className="font-extrabold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                              <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+                              <span>{booking.pickupCity}</span>
+                              <span className="text-slate-400">→</span>
+                              <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" />
+                              <span>{booking.dropCity}</span>
                             </div>
-                            <div className="font-mono font-bold text-[#64748B] dark:text-slate-400">
-                              {booking.tripType} · {booking.distanceKm} KM ({booking.tripDays}d)
+                            <div className="pl-2.5 border-l-2 border-slate-200 dark:border-slate-800 space-y-0.5 text-[11px] text-slate-700 dark:text-slate-300">
+                              <div>
+                                <strong>Pickup Location:</strong>{' '}
+                                {booking.pickupCity}
+                              </div>
+                              <div>
+                                <strong>Drop Location:</strong>{' '}
+                                {booking.dropCity}
+                              </div>
+                              <div>
+                                <strong>Vehicle:</strong>{' '}
+                                {booking.vehicleTypeRaw ||
+                                  booking.vehicleCategory}{' '}
+                                ({shortTripCode})
+                              </div>
+                              <div>
+                                <strong>Billed Distance:</strong>{' '}
+                                <span className="font-mono font-extrabold text-slate-900 dark:text-white">
+                                  {booking.distanceKm} KM
+                                </span>
+                              </div>
                             </div>
                           </div>
 
-                          {/* Fare & Chauffeur Box */}
-                          <div className="p-3 rounded-xl bg-[#F8FAFC] dark:bg-slate-950 border border-[#E2E8F0] dark:border-slate-800 grid grid-cols-2 gap-2 text-xs">
-                            <div>
-                              <div className="text-[11px] font-bold text-[#64748B]">
-                                Total Fare ({booking.paymentMode})
+                          {/* Itemized Fare Breakdown & Chauffeur Box */}
+                          <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2 text-xs">
+                            <div className="grid grid-cols-2 gap-2 pb-2 border-b border-slate-200 dark:border-slate-800">
+                              <div className="flex justify-between col-span-2">
+                                <span className="text-slate-600 dark:text-slate-400 font-bold">
+                                  Base Cab Fare ({booking.distanceKm} KM):
+                                </span>
+                                <span className="font-mono font-extrabold text-slate-900 dark:text-white">
+                                  {formatINR(booking.baseFare)}
+                                </span>
                               </div>
-                              <div className="font-mono font-extrabold text-sm text-[#0F172A] dark:text-white">
-                                {formatINR(booking.totalFare)}
-                              </div>
-                              <div className="font-mono font-bold text-[11px] text-emerald-700 dark:text-emerald-400">
-                                Adv: {formatINR(booking.advancePaid)} · Bal:{' '}
-                                {formatINR(booking.balanceAmount)}
+                              <div className="flex justify-between col-span-2">
+                                <span className="text-slate-600 dark:text-slate-400 font-bold">
+                                  Driver Allowance ({booking.tripDays}{' '}
+                                  {booking.tripDays > 1 ? 'Days' : 'Day'}):
+                                </span>
+                                <span className="font-mono font-extrabold text-emerald-700 dark:text-emerald-400">
+                                  {formatINR(booking.driverAllowance)}
+                                </span>
                               </div>
                             </div>
-                            <div>
-                              <div className="text-[11px] font-bold text-[#64748B]">
-                                Chauffeur & Cab
-                              </div>
-                              {hasDriver ? (
-                                <>
-                                  <div className="font-extrabold text-[#0F172A] dark:text-white truncate">
-                                    {booking.driverName}
-                                  </div>
-                                  <div className="font-mono font-bold text-[11px] text-[#1E232A] dark:text-[#64748B] truncate">
-                                    {booking.vehicleNumber}
-                                  </div>
-                                </>
-                              ) : (
-                                <div className="font-extrabold text-[#1E232A] dark:text-[#64748B] mt-0.5">
-                                  Pending Driver
+
+                            <div className="grid grid-cols-2 gap-2">
+                              <div>
+                                <div className="text-[11px] font-bold text-slate-500">
+                                  Total Fare ({booking.paymentMode})
                                 </div>
-                              )}
+                                <div className="font-mono font-extrabold text-sm text-slate-900 dark:text-white">
+                                  {formatINR(booking.totalFare)}
+                                </div>
+                                <div className="font-mono font-bold text-[11px] text-emerald-700 dark:text-emerald-400">
+                                  Adv: {formatINR(booking.advancePaid)} · Bal:{' '}
+                                  {formatINR(booking.balanceAmount)}
+                                </div>
+                              </div>
+                              <div>
+                                <div className="text-[11px] font-bold text-slate-500">
+                                  Chauffeur & Cab
+                                </div>
+                                {hasDriver ? (
+                                  <>
+                                    <div className="font-extrabold text-slate-900 dark:text-white truncate">
+                                      {booking.driverName}
+                                    </div>
+                                    <div className="font-mono font-bold text-[11px] text-amber-700 dark:text-amber-400 truncate">
+                                      {booking.vehicleNumber}
+                                    </div>
+                                  </>
+                                ) : (
+                                  <div className="font-extrabold text-amber-700 dark:text-amber-400 mt-0.5">
+                                    Pending Driver
+                                  </div>
+                                )}
+                              </div>
                             </div>
                           </div>
 
@@ -2961,7 +3098,7 @@ function AdminDashboard() {
                             <button
                               type="button"
                               onClick={() => setAssignDriverTarget(booking)}
-                              className="flex-1 py-2 px-3 bg-gradient-to-r from-[#181C22] via-[#272D37] to-[#363E4B] text-white rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs"
+                              className="flex-1 py-2 px-3 bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs"
                             >
                               <UserPlus className="w-3.5 h-3.5" />
                               <span>Assign / Update Driver</span>
@@ -2982,7 +3119,7 @@ function AdminDashboard() {
                                 setBillGeneratorBookingTarget(booking);
                                 setActiveModule('bill-generator');
                               }}
-                              className="py-2 px-3 bg-[#F1F3F7] border border-[#C4CBD6] text-[#1E232A] dark:text-[#64748B] rounded-xl text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                              className="py-2 px-3 bg-slate-100 border border-slate-300 text-slate-800 dark:bg-slate-800 dark:text-slate-200 rounded-xl text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer"
                             >
                               <Stamp className="w-3.5 h-3.5" />
                               <span>Custom Bill</span>
@@ -2991,9 +3128,9 @@ function AdminDashboard() {
                             <button
                               type="button"
                               onClick={() => setBookingDetailTarget(booking)}
-                              className="py-2 px-3 bg-[#F8FAFC] border border-[#E2E8F0] text-[#0F172A] dark:bg-slate-800 dark:text-white rounded-xl text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                              className="py-2 px-3 bg-white border border-slate-200 text-slate-900 dark:bg-slate-800 dark:text-white rounded-xl text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer"
                             >
-                              <ClipboardList className="w-3.5 h-3.5 text-[#272D37]" />
+                              <ClipboardList className="w-3.5 h-3.5 text-slate-700" />
                               <span>Workflow</span>
                             </button>
 
@@ -3007,14 +3144,14 @@ function AdminDashboard() {
                               className={`py-2 px-3 rounded-xl text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer ${
                                 booking.status === 'Completed'
                                   ? 'bg-emerald-100 text-emerald-900 dark:bg-emerald-950/70 dark:text-emerald-300'
-                                  : 'bg-[#F1F5F9] dark:bg-slate-800 text-[#0F172A] dark:text-slate-200'
+                                  : 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-200'
                               }`}
                             >
                               <FileText className="w-3.5 h-3.5" />
                               <span>
                                 {booking.status === 'Completed'
                                   ? 'GST Invoice PDF'
-                                  : 'Summary (Locked)'}
+                                  : 'My Rides Card'}
                               </span>
                             </button>
 
@@ -3048,130 +3185,180 @@ function AdminDashboard() {
                     })}
                   </div>
 
-                  {/* DESKTOP TABLE VIEW (hidden md:block) — Crisp Frosted White Card with Sky-Blue Tinted Header & Row Hover */}
+                  {/* DESKTOP TABLE VIEW (hidden md:block) — Complete Ride Details with Voucher Code, Boarding PIN, Billed Distance & Itemized Fare */}
                   <div className="hidden md:block safar-glass-card overflow-hidden">
                     <div className="overflow-x-auto">
                       <table className="w-full text-xs">
                         <thead>
-                          <tr className="bg-gradient-to-r from-[#F1F3F7] via-[#F8FAFC] to-[#E2E6EE]/70 dark:from-slate-900 dark:to-slate-900 text-[#0F172A] dark:text-white border-b border-[#E2E8F0] dark:border-slate-800">
-                            <th className="py-4 px-4 text-left font-extrabold uppercase tracking-wider text-[11px] text-[#64748B] dark:text-slate-300">
-                              Booking ID & Pickup
+                          <tr className="bg-slate-100/90 dark:bg-slate-900 text-slate-900 dark:text-white border-b border-slate-200 dark:border-slate-800">
+                            <th className="py-3.5 px-4 text-left font-extrabold uppercase tracking-wider text-[11px] text-slate-600 dark:text-slate-300">
+                              Booking ID, Voucher & Boarding PIN
                             </th>
-                            <th className="py-4 px-4 text-left font-extrabold uppercase tracking-wider text-[11px] text-[#64748B] dark:text-slate-300">
+                            <th className="py-3.5 px-4 text-left font-extrabold uppercase tracking-wider text-[11px] text-slate-600 dark:text-slate-300">
                               Customer Details
                             </th>
-                            <th className="py-4 px-4 text-left font-extrabold uppercase tracking-wider text-[11px] text-[#64748B] dark:text-slate-300">
-                              Route & Cab Class
+                            <th className="py-3.5 px-4 text-left font-extrabold uppercase tracking-wider text-[11px] text-slate-600 dark:text-slate-300">
+                              Pickup, Drop, Vehicle & Billed KM
                             </th>
-                            <th className="py-4 px-4 text-left font-extrabold uppercase tracking-wider text-[11px] text-[#64748B] dark:text-slate-300">
+                            <th className="py-3.5 px-4 text-left font-extrabold uppercase tracking-wider text-[11px] text-slate-600 dark:text-slate-300">
                               Assigned Chauffeur (My Rides)
                             </th>
-                            <th className="py-4 px-4 text-right font-extrabold uppercase tracking-wider text-[11px] text-[#64748B] dark:text-slate-300">
-                              Fare & Advance Status
+                            <th className="py-3.5 px-4 text-right font-extrabold uppercase tracking-wider text-[11px] text-slate-600 dark:text-slate-300">
+                              Itemized Fare & Advance Status
                             </th>
-                            <th className="py-4 px-4 text-left font-extrabold uppercase tracking-wider text-[11px] text-[#64748B] dark:text-slate-300">
-                              Trip Status
+                            <th className="py-3.5 px-4 text-left font-extrabold uppercase tracking-wider text-[11px] text-slate-600 dark:text-slate-300">
+                              4-Stage Ride Status
                             </th>
-                            <th className="py-4 px-4 text-right font-extrabold uppercase tracking-wider text-[11px] text-[#64748B] dark:text-slate-300">
+                            <th className="py-3.5 px-4 text-right font-extrabold uppercase tracking-wider text-[11px] text-slate-600 dark:text-slate-300">
                               1-Tap WhatsApp & Billing Actions
                             </th>
                           </tr>
                         </thead>
-                        <tbody className="divide-y divide-[#E2E8F0] dark:divide-slate-800">
+                        <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                           {filteredBookings.map((booking) => {
                             const hasDriver = Boolean(
                               booking.driverName && booking.vehicleNumber
                             );
                             const isLiveActiveTrip =
                               booking.status === 'Driver Allotted' ||
-                              booking.status === 'Active';
+                              booking.status === 'Active' ||
+                              booking.status === 'Confirmed';
+                            const voucherCode =
+                              booking.voucherCode ||
+                              `VCR-${booking.bookingCode || booking.bookingId}`;
+                            const ridePin = booking.ridePin || '3551';
+                            const shortTripCode = booking.tripType
+                              .toLowerCase()
+                              .includes('one')
+                              ? 'ONEWAY'
+                              : booking.tripType.toLowerCase().includes('local')
+                                ? 'LOCAL'
+                                : booking.tripType
+                                      .toLowerCase()
+                                      .includes('airport')
+                                  ? 'AIRPORT'
+                                  : 'ROUNDTRIP';
+                            const currentStep =
+                              booking.status === 'Completed'
+                                ? 4
+                                : booking.status === 'Active'
+                                  ? 3
+                                  : hasDriver ||
+                                      booking.status === 'Driver Allotted'
+                                    ? 2
+                                    : 1;
+
                             return (
                               <tr
                                 key={booking.bookingId}
-                                className="hover:bg-[#F1F3F7]/75 dark:hover:bg-slate-800/40 transition-colors group"
+                                className="hover:bg-slate-50/90 dark:hover:bg-slate-800/40 transition-colors group"
                               >
-                                <td className="py-4 px-4 align-top">
-                                  <div className="flex items-center gap-2">
-                                    <span className="font-mono font-extrabold text-[#0F172A] dark:text-white text-sm">
+                                <td className="py-4 px-4 align-top space-y-1">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="font-mono font-extrabold text-slate-900 dark:text-white text-sm">
                                       {booking.bookingCode || booking.bookingId}
                                     </span>
-                                    {booking.status === 'Pending' && (
-                                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-extrabold bg-[#E2E6EE] text-[#1E232A] border border-[#C4CBD6]">
-                                        <span className="relative flex h-1.5 w-1.5">
-                                          <span className="safar-pulse-ring bg-[#64748B]" />
-                                          <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-[#272D37]" />
-                                        </span>
-                                        NEW
-                                      </span>
-                                    )}
+                                    <span className="text-slate-400">·</span>
+                                    <span className="font-mono font-bold text-xs text-slate-600 dark:text-slate-300">
+                                      {voucherCode}
+                                    </span>
                                   </div>
-                                  <div className="font-mono font-bold text-[#64748B] dark:text-slate-400 mt-0.5">
-                                    {booking.pickupDatetime ||
-                                      `${booking.pickupDate} · ${booking.pickupTime}`}
+                                  <div>
+                                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300 font-mono font-extrabold text-[11px]">
+                                      <span>🔑 PIN {ridePin}</span>
+                                    </span>
+                                  </div>
+                                  <div className="font-mono font-bold text-slate-600 dark:text-slate-300 pt-0.5">
+                                    {booking.pickupDate} · {booking.pickupTime}
+                                  </div>
+                                  <div className="font-extrabold text-sky-800 dark:text-sky-300 text-[11px]">
+                                    {booking.paymentMode === 'Full Paid'
+                                      ? `100% Full Paid · ${formatINR(booking.advancePaid)}`
+                                      : `20% Advance Paid · ${formatINR(booking.advancePaid)}`}
                                   </div>
                                   <button
                                     type="button"
                                     onClick={() =>
                                       setMyRidesPreviewTarget(booking)
                                     }
-                                    className="mt-1.5 text-[#1E232A] dark:text-[#64748B] hover:underline font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                                    className="pt-1 text-amber-700 dark:text-amber-400 hover:underline font-extrabold inline-flex items-center gap-1 cursor-pointer"
                                   >
                                     <Smartphone className="w-3.5 h-3.5" />
-                                    <span>Customer My Rides View</span>
+                                    <span>Customer My Rides Card</span>
                                   </button>
                                 </td>
 
-                                <td className="py-4 px-4 align-top">
-                                  <div className="font-extrabold text-[#0F172A] dark:text-white text-sm">
+                                <td className="py-4 px-4 align-top space-y-1">
+                                  <div className="font-extrabold text-slate-900 dark:text-white text-sm">
                                     {booking.customerName}
                                   </div>
-                                  <div className="font-mono font-bold text-[#1E232A] dark:text-slate-300 mt-0.5">
+                                  <div className="font-mono font-extrabold text-slate-800 dark:text-amber-400">
                                     {booking.customerPhone}
                                   </div>
-                                  <div className="font-medium text-[#64748B] dark:text-slate-400 truncate max-w-[180px]">
+                                  <div className="font-medium text-slate-500 dark:text-slate-400 truncate max-w-[180px]">
                                     {booking.customerEmail}
+                                  </div>
+                                  <div className="flex items-center gap-1.5 pt-1">
+                                    <a
+                                      href={`tel:${booking.customerPhone.replace(/\s+/g, '')}`}
+                                      className="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-slate-200 font-extrabold text-[10px]"
+                                    >
+                                      Call
+                                    </a>
+                                    <a
+                                      href={`https://wa.me/${booking.customerPhone.replace(/\D/g, '')}`}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="px-2 py-0.5 rounded bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-extrabold text-[10px]"
+                                    >
+                                      WhatsApp
+                                    </a>
                                   </div>
                                 </td>
 
-                                <td className="py-4 px-4 align-top">
-                                  <div className="font-extrabold text-[#0F172A] dark:text-white text-sm flex items-center gap-1.5">
-                                    <span>
-                                      {booking.pickupCity} → {booking.dropCity}
-                                    </span>
+                                <td className="py-4 px-4 align-top space-y-1 max-w-[270px]">
+                                  <div className="font-extrabold text-slate-900 dark:text-white text-sm flex items-center gap-1.5 flex-wrap">
+                                    <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+                                    <span>{booking.pickupCity}</span>
+                                    <span className="text-slate-400">→</span>
+                                    <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" />
+                                    <span>{booking.dropCity}</span>
                                   </div>
-                                  <div className="mt-1 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#F1F3F7] dark:bg-slate-800 border border-[#C4CBD6] dark:border-slate-700 font-bold text-[#1E232A] dark:text-[#64748B] text-[11px]">
-                                    <Car className="w-3 h-3" />
-                                    <span>
+                                  <div className="text-[11px] text-slate-700 dark:text-slate-300 leading-snug">
+                                    <div>
+                                      <strong>Pickup:</strong>{' '}
+                                      {booking.pickupCity}
+                                    </div>
+                                    <div>
+                                      <strong>Drop:</strong> {booking.dropCity}
+                                    </div>
+                                    <div>
+                                      <strong>Vehicle:</strong>{' '}
                                       {booking.vehicleTypeRaw ||
                                         booking.vehicleCategory}{' '}
-                                      · {booking.tripType}
-                                    </span>
-                                  </div>
-                                  <div className="font-mono font-bold text-[#64748B] dark:text-slate-400 mt-1">
-                                    {booking.distanceKm} KM · {booking.tripDays}d
-                                    @ ₹{booking.perKmRate}/KM
-                                  </div>
-                                  {isLiveActiveTrip && (
-                                    <div className="mt-1.5 h-1 w-28 rounded-full bg-[#E2E6EE] overflow-hidden">
-                                      <div className="h-full w-full safar-road-track" />
+                                      <span className="font-mono text-slate-500">
+                                        ({shortTripCode})
+                                      </span>
                                     </div>
-                                  )}
+                                  </div>
+                                  <div className="font-mono font-extrabold text-slate-900 dark:text-amber-400 pt-0.5">
+                                    Billed Distance: {booking.distanceKm} KM (
+                                    {booking.tripDays}{' '}
+                                    {booking.tripDays > 1 ? 'Days' : 'Day'})
+                                  </div>
                                 </td>
 
                                 <td className="py-4 px-4 align-top">
                                   {hasDriver ? (
                                     <div>
-                                      <div className="font-extrabold text-[#0F172A] dark:text-white flex items-center gap-1.5">
-                                        <span className="relative flex h-2 w-2">
-                                          <span className="safar-pulse-ring bg-emerald-400" />
-                                          <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
-                                        </span>
+                                      <div className="font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+                                        <span className="w-2 h-2 rounded-full bg-emerald-500" />
                                         <span>{booking.driverName}</span>
                                       </div>
-                                      <div className="font-mono font-bold text-[#64748B] dark:text-slate-300 mt-0.5">
+                                      <div className="font-mono font-bold text-slate-600 dark:text-slate-300 mt-0.5">
                                         {booking.driverPhone}
                                       </div>
-                                      <div className="font-mono font-extrabold text-[#1E232A] dark:text-[#64748B] mt-0.5">
+                                      <div className="font-mono font-extrabold text-amber-700 dark:text-amber-400 mt-0.5">
                                         {booking.vehicleNumber} ·{' '}
                                         {booking.vehicleModel}
                                       </div>
@@ -3180,7 +3367,7 @@ function AdminDashboard() {
                                         onClick={() =>
                                           setAssignDriverTarget(booking)
                                         }
-                                        className="px-3 py-1.5 mt-1.5 rounded-xl bg-[#F1F3F7] hover:bg-[#272D37] hover:text-white border border-[#C4CBD6] font-extrabold text-[#1E232A] inline-flex items-center gap-1.5 cursor-pointer transition-all"
+                                        className="px-3 py-1.5 mt-1.5 rounded-xl bg-slate-100 hover:bg-slate-900 hover:text-white border border-slate-300 font-extrabold text-slate-800 inline-flex items-center gap-1.5 cursor-pointer transition-all"
                                       >
                                         <UserPlus className="w-3 h-3" />
                                         <span>Assign / Update Driver</span>
@@ -3188,9 +3375,9 @@ function AdminDashboard() {
                                     </div>
                                   ) : (
                                     <div className="space-y-1.5">
-                                      <div className="text-[#1E232A] dark:text-[#64748B] font-extrabold inline-flex items-center gap-1.5">
-                                        <span className="w-2 h-2 rounded-full bg-[#64748B] animate-pulse" />
-                                        <span>Pending Driver Allotment</span>
+                                      <div className="text-amber-700 dark:text-amber-400 font-extrabold inline-flex items-center gap-1.5">
+                                        <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
+                                        <span>2. Pending Driver Assignment</span>
                                       </div>
                                       <div>
                                         <button
@@ -3198,7 +3385,7 @@ function AdminDashboard() {
                                           onClick={() =>
                                             setAssignDriverTarget(booking)
                                           }
-                                          className="px-3.5 py-1.5 bg-gradient-to-r from-[#181C22] via-[#272D37] to-[#363E4B] hover:from-[#101318] hover:to-[#272D37] text-white rounded-xl font-extrabold inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shadow-[0_3px_10px_-2px_rgba(24,28,34,0.4)]"
+                                          className="px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 dark:bg-amber-500 dark:text-slate-950 text-white rounded-xl font-extrabold inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shadow-xs"
                                         >
                                           <UserPlus className="w-3.5 h-3.5" />
                                           <span>Assign / Update Driver</span>
@@ -3208,20 +3395,32 @@ function AdminDashboard() {
                                   )}
                                 </td>
 
-                                <td className="py-4 px-4 align-top text-right font-mono tabular-nums">
-                                  <div className="font-extrabold text-[#0F172A] dark:text-white text-base">
-                                    {formatINR(booking.totalFare)}
+                                <td className="py-4 px-4 align-top text-right font-mono tabular-nums space-y-0.5">
+                                  <div className="text-[11px] text-slate-600 dark:text-slate-300 font-bold">
+                                    Base ({booking.distanceKm} KM):{' '}
+                                    <strong className="text-slate-900 dark:text-white">
+                                      {formatINR(booking.baseFare)}
+                                    </strong>
                                   </div>
-                                  <div className="font-bold text-emerald-700 dark:text-emerald-400 mt-0.5">
-                                    {booking.paymentMode} · Adv{' '}
+                                  <div className="text-[11px] text-emerald-700 dark:text-emerald-400 font-bold">
+                                    Driver Allowance ({booking.tripDays}d):{' '}
+                                    <strong>
+                                      {formatINR(booking.driverAllowance)}
+                                    </strong>
+                                  </div>
+                                  <div className="font-extrabold text-slate-900 dark:text-white text-base pt-0.5">
+                                    Total: {formatINR(booking.totalFare)}
+                                  </div>
+                                  <div className="font-bold text-emerald-700 dark:text-emerald-400">
+                                    {booking.paymentMode} ·{' '}
                                     {formatINR(booking.advancePaid)}
                                   </div>
-                                  <div className="font-bold text-[#64748B] dark:text-slate-400 mt-0.5">
+                                  <div className="font-extrabold text-amber-800 dark:text-amber-300">
                                     Collect: {formatINR(booking.balanceAmount)}
                                   </div>
                                   {/* Post-Trip Billing Inputs: toll_charges & state_tax */}
-                                  <div className="flex items-center justify-end gap-1.5 mt-1.5">
-                                    <label className="text-[10px] font-bold text-[#64748B]">
+                                  <div className="flex items-center justify-end gap-1.5 pt-1">
+                                    <label className="text-[10px] font-bold text-slate-500">
                                       Toll ₹
                                     </label>
                                     <input
@@ -3237,10 +3436,10 @@ function AdminDashboard() {
                                           });
                                         }
                                       }}
-                                      className="w-16 px-1.5 py-0.5 text-[11px] font-mono font-extrabold text-right bg-[#F8FAFC] dark:bg-slate-950 border border-[#E2E8F0] dark:border-slate-700 rounded-lg text-[#0F172A] dark:text-white focus:outline-none focus:border-[#64748B]"
+                                      className="w-16 px-1.5 py-0.5 text-[11px] font-mono font-extrabold text-right bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
                                       title="Post-trip Toll Charges (auto-saves on blur)"
                                     />
-                                    <label className="text-[10px] font-bold text-[#64748B]">
+                                    <label className="text-[10px] font-bold text-slate-500">
                                       State ₹
                                     </label>
                                     <input
@@ -3256,77 +3455,98 @@ function AdminDashboard() {
                                           });
                                         }
                                       }}
-                                      className="w-16 px-1.5 py-0.5 text-[11px] font-mono font-extrabold text-right bg-[#F8FAFC] dark:bg-slate-950 border border-[#E2E8F0] dark:border-slate-700 rounded-lg text-[#0F172A] dark:text-white focus:outline-none focus:border-[#64748B]"
+                                      className="w-16 px-1.5 py-0.5 text-[11px] font-mono font-extrabold text-right bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
                                       title="Post-trip State Permit Tax (auto-saves on blur)"
                                     />
                                   </div>
                                 </td>
 
-                                <td className="py-4 px-4 align-top">
+                                <td className="py-4 px-4 align-top space-y-2">
                                   <div className="flex flex-wrap items-center gap-1.5">
                                     <span
-                                      className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full font-mono font-extrabold text-[11px] border ${
+                                      className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full font-extrabold text-[11px] border ${
                                         booking.status === 'Completed'
                                           ? 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/70 dark:text-emerald-300'
-                                          : isLiveActiveTrip
-                                            ? 'bg-[#E2E6EE] text-[#1E232A] border-[#C4CBD6] dark:bg-sky-950/70 dark:text-[#64748B]'
-                                            : booking.status === 'Cancelled'
-                                              ? 'bg-red-50 text-red-800 border-red-200 dark:bg-red-950/70 dark:text-red-300'
-                                              : 'bg-[#F1F3F7] text-[#1E232A] border-[#C4CBD6] dark:bg-sky-950/50 dark:text-sky-300'
+                                          : booking.status === 'Cancelled'
+                                            ? 'bg-red-50 text-red-800 border-red-200 dark:bg-red-950/70 dark:text-red-300'
+                                            : 'bg-sky-50 text-sky-900 border-sky-200 dark:bg-sky-950/70 dark:text-sky-200'
                                       }`}
                                     >
                                       {isLiveActiveTrip && (
-                                        <span className="relative flex h-2 w-2">
-                                          <span className="safar-pulse-ring bg-[#64748B]" />
-                                          <span className="relative inline-flex rounded-full h-2 w-2 bg-[#272D37]" />
-                                        </span>
+                                        <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
                                       )}
-                                      {booking.rawStatus ||
-                                        (booking.status === 'Completed'
-                                          ? 'COMPLETED'
-                                          : booking.status ===
-                                                'Driver Allotted' ||
-                                              booking.status === 'Active'
-                                            ? 'DRIVER_ASSIGNED'
-                                            : booking.status === 'Cancelled'
-                                              ? 'CANCELLED'
-                                              : 'CONFIRMED')}
-                                    </span>
-                                    <span className="text-[11px] font-bold text-[#64748B] dark:text-slate-400">
-                                      ({booking.status})
+                                      {booking.status === 'Completed'
+                                        ? 'Completed'
+                                        : hasDriver ||
+                                            booking.status === 'Driver Allotted'
+                                          ? 'Driver Assigned · Upcoming'
+                                          : 'Confirmed · Upcoming'}
                                     </span>
                                   </div>
-                                  {/* 1-Click Status Progression Bar: Pending -> Driver Allotted -> Active -> Completed -> Cancelled */}
-                                  <div className="flex flex-wrap items-center gap-1 mt-2 max-w-[215px]">
+
+                                  {/* 4-Circle Stepper matching Customer My Rides View */}
+                                  <div className="flex items-center gap-1.5">
+                                    {[
+                                      { step: 1, label: '1.Confirmed' },
+                                      { step: 2, label: '2.Assigned' },
+                                      { step: 3, label: '3.Pickup' },
+                                      { step: 4, label: '4.Done' },
+                                    ].map((s) => {
+                                      const done =
+                                        currentStep > s.step ||
+                                        (s.step === 1 && currentStep >= 1) ||
+                                        (s.step === 4 &&
+                                          booking.status === 'Completed');
+                                      const active =
+                                        (s.step === 2 && currentStep === 1) ||
+                                        (s.step === 3 && currentStep === 2) ||
+                                        (s.step === 4 && currentStep === 3);
+                                      return (
+                                        <span
+                                          key={s.step}
+                                          className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                                            done
+                                              ? 'bg-emerald-600 text-white'
+                                              : active
+                                                ? 'bg-amber-500 text-slate-950'
+                                                : 'bg-slate-100 dark:bg-slate-800 text-slate-500'
+                                          }`}
+                                        >
+                                          {done ? `✓ ${s.label.slice(2)}` : s.label}
+                                        </span>
+                                      );
+                                    })}
+                                  </div>
+
+                                  {/* 1-Click Status Progression Bar */}
+                                  <div className="flex flex-wrap items-center gap-1 max-w-[225px]">
                                     {(
                                       [
-                                        'Pending',
-                                        'Driver Allotted',
-                                        'Active',
-                                        'Completed',
-                                        'Cancelled',
+                                        { st: 'Confirmed', label: 'Confirmed' },
+                                        {
+                                          st: 'Driver Allotted',
+                                          label: 'Driver Assigned',
+                                        },
+                                        { st: 'Active', label: 'Pickup Ready' },
+                                        { st: 'Completed', label: 'Completed' },
+                                        { st: 'Cancelled', label: 'Cancelled' },
                                       ] as const
-                                    ).map((st) => (
+                                    ).map((item) => (
                                       <button
-                                        key={st}
+                                        key={item.st}
                                         type="button"
                                         onClick={() =>
-                                          handleStatusChange(booking, st)
+                                          handleStatusChange(booking, item.st)
                                         }
                                         className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold border transition-all cursor-pointer ${
-                                          booking.status === st
-                                            ? 'bg-gradient-to-r from-[#181C22] via-[#272D37] to-[#363E4B] text-white border-[#272D37] shadow-2xs'
-                                            : 'bg-[#F8FAFC] dark:bg-slate-950 text-[#64748B] dark:text-slate-300 border-[#E2E8F0] dark:border-slate-700 hover:border-[#64748B] hover:text-[#1E232A]'
+                                          booking.status === item.st
+                                            ? 'bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 border-slate-900 dark:border-amber-500 shadow-2xs'
+                                            : 'bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-amber-500'
                                         }`}
                                       >
-                                        {st}
+                                        {item.label}
                                       </button>
                                     ))}
-                                  </div>
-                                  <div className="font-bold text-[#64748B] dark:text-slate-400 mt-1 text-[11px]">
-                                    {booking.status === 'Completed'
-                                      ? `GST Inv Unlocked (${booking.invoiceNumber || 'Ready'})`
-                                      : 'Locked: Unlocks on Completed'}
                                   </div>
                                 </td>
 
@@ -3349,7 +3569,7 @@ function AdminDashboard() {
                                         setBillGeneratorBookingTarget(booking);
                                         setActiveModule('bill-generator');
                                       }}
-                                      className="px-3 py-1.5 bg-[#F1F3F7] hover:bg-[#E2E6EE] text-[#1E232A] border border-[#C4CBD6] rounded-xl font-extrabold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
+                                      className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 rounded-xl font-extrabold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
                                     >
                                       <Stamp className="w-3.5 h-3.5" />
                                       <span>Custom Bill</span>
@@ -3361,9 +3581,9 @@ function AdminDashboard() {
                                       onClick={() =>
                                         setBookingDetailTarget(booking)
                                       }
-                                      className="px-3 py-1.5 bg-white dark:bg-slate-800 hover:bg-[#F8FAFC] text-[#0F172A] dark:text-white border border-[#E2E8F0] dark:border-slate-700 rounded-xl font-extrabold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
+                                      className="px-3 py-1.5 bg-white dark:bg-slate-800 hover:bg-slate-50 text-slate-900 dark:text-white border border-slate-200 dark:border-slate-700 rounded-xl font-extrabold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
                                     >
-                                      <ClipboardList className="w-3.5 h-3.5 text-[#272D37]" />
+                                      <ClipboardList className="w-3.5 h-3.5 text-slate-700" />
                                       <span>9-Stage Workflow</span>
                                     </button>
 
@@ -3378,19 +3598,19 @@ function AdminDashboard() {
                                       className={`px-3 py-1.5 rounded-xl font-extrabold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
                                         booking.status === 'Completed'
                                           ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                                          : 'bg-[#F8FAFC] dark:bg-slate-800 hover:bg-[#F1F3F7] text-[#64748B] hover:text-[#1E232A] border border-[#E2E8F0]'
+                                          : 'bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300'
                                       }`}
                                       title={
                                         booking.status === 'Completed'
                                           ? 'Download Unlocked GST Tax Invoice PDF'
-                                          : 'View MakeMyTrip/CabBazaar Booking Summary (GST Invoice unlocks when Completed)'
+                                          : 'View Customer My Rides Card & Booking Summary'
                                       }
                                     >
                                       <FileText className="w-3.5 h-3.5" />
                                       <span>
                                         {booking.status === 'Completed'
                                           ? 'GST Invoice PDF'
-                                          : 'Booking Summary'}
+                                          : 'My Rides Card'}
                                       </span>
                                     </button>
 
@@ -3404,28 +3624,12 @@ function AdminDashboard() {
                                               'Completed'
                                             )
                                           }
-                                          className="px-3 py-1.5 bg-gradient-to-r from-[#181C22] via-[#272D37] to-[#363E4B] hover:from-[#101318] hover:to-[#272D37] text-white rounded-xl font-extrabold inline-flex items-center gap-1 transition-all cursor-pointer whitespace-nowrap shadow-2xs"
+                                          className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-extrabold inline-flex items-center gap-1 transition-all cursor-pointer whitespace-nowrap shadow-2xs"
                                         >
                                           <CheckCircle2 className="w-3.5 h-3.5" />
                                           <span>Mark Completed</span>
                                         </button>
                                       )}
-
-                                    {booking.status === 'Pending' && (
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          handleStatusChange(
-                                            booking,
-                                            'Cancelled'
-                                          )
-                                        }
-                                        className="font-bold text-[#64748B] hover:text-red-600 dark:hover:text-red-400 inline-flex items-center gap-1 text-xs cursor-pointer pt-0.5"
-                                      >
-                                        <XCircle className="w-3 h-3" />
-                                        <span>Cancel</span>
-                                      </button>
-                                    )}
 
                                     <button
                                       type="button"

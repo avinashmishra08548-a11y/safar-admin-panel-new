@@ -94,11 +94,17 @@ export const AssignDriverModal: React.FC<AssignDriverModalProps> = ({
   const [filterLocation, setFilterLocation] = useState<string>('');
   const [onlyAvailable, setOnlyAvailable] = useState<boolean>(false);
 
-  // Live recalculated fare preview with updated Toll Tax & State Permit Tax
+  // Live recalculated fare preview with updated Toll Tax & State Permit Tax (preserves minimum-fare protected totalFare)
   const liveFareCalc = useMemo(() => {
     const cleanToll = clampNumber(Number(tollTax) || 0, 0, 500000);
     const cleanState = clampNumber(Number(stateTax) || 0, 0, 500000);
     const cleanDa = clampNumber(Number(driverAllowance) || 0, 0, 500000);
+    const origToll = booking.tollTax || 0;
+    const origState = booking.stateTax || 0;
+    const origDa = booking.driverAllowance || 0;
+    const deltaTaxable =
+      (cleanToll - origToll) + (cleanState - origState) + (cleanDa - origDa);
+
     const taxable = Math.max(
       0,
       booking.baseFare +
@@ -109,7 +115,12 @@ export const AssignDriverModal: React.FC<AssignDriverModalProps> = ({
         (booking.marketDiscount || 0)
     );
     const gstAmount = Math.round(taxable * 0.05);
-    const totalFare = taxable + gstAmount;
+    const rawRecomputed = taxable + gstAmount;
+    const preservedBaseTotal = Math.max(
+      rawRecomputed,
+      (booking.totalFare || 0) + Math.round(deltaTaxable * 1.05)
+    );
+    const totalFare = Math.max(0, preservedBaseTotal);
     const advancePaid =
       selectedStatus === 'Completed' ? totalFare : booking.advancePaid;
     const balanceAmount =
@@ -127,6 +138,10 @@ export const AssignDriverModal: React.FC<AssignDriverModalProps> = ({
     };
   }, [
     booking.baseFare,
+    booking.totalFare,
+    booking.tollTax,
+    booking.stateTax,
+    booking.driverAllowance,
     booking.nightCharges,
     booking.marketDiscount,
     booking.advancePaid,

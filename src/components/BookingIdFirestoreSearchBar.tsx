@@ -119,7 +119,12 @@ export const BookingIdFirestoreSearchBar: React.FC<
     activeBooking?.driverName && activeBooking?.vehicleNumber
   );
 
-  // Live recalculated fare preview when Toll Tax or State Tax is adjusted in the search card
+  // Live recalculated fare preview when Toll Tax or State Tax is adjusted in the search card (preserving minimum-fare protected totalFare)
+  const deltaTax = activeBooking
+    ? clampNumber(editTollTax, 0, 500000) -
+      (activeBooking.tollTax || 0) +
+      (clampNumber(editStateTax, 0, 500000) - (activeBooking.stateTax || 0))
+    : 0;
   const previewTaxable = activeBooking
     ? Math.max(
         0,
@@ -132,7 +137,13 @@ export const BookingIdFirestoreSearchBar: React.FC<
       )
     : 0;
   const previewGst = Math.round(previewTaxable * 0.05);
-  const previewTotal = previewTaxable + previewGst;
+  const rawPreviewTotal = previewTaxable + previewGst;
+  const previewTotal = activeBooking
+    ? Math.max(
+        rawPreviewTotal,
+        (activeBooking.totalFare || 0) + Math.round(deltaTax * 1.05)
+      )
+    : 0;
   const previewBalance = activeBooking
     ? activeBooking.status === 'Completed'
       ? 0
@@ -321,13 +332,19 @@ export const BookingIdFirestoreSearchBar: React.FC<
               <span className="px-3 py-1 rounded-xl bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 font-mono font-extrabold text-sm sm:text-base">
                 {activeBooking.bookingId}
               </span>
+              <span className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-mono font-extrabold text-xs border border-slate-300 dark:border-slate-700">
+                {activeBooking.voucherCode || `VCR-${activeBooking.bookingId}`}
+              </span>
+              <span className="px-2.5 py-1 rounded-full bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 font-mono font-extrabold text-xs border border-amber-300 dark:border-amber-700">
+                🔑 PIN {activeBooking.ridePin || '3551'}
+              </span>
               <span
                 className={`px-2.5 py-1 rounded-lg text-xs font-extrabold ${
                   activeBooking.status === 'Completed'
                     ? 'bg-emerald-100 text-emerald-900 dark:bg-emerald-950/80 dark:text-emerald-300'
                     : activeBooking.status === 'Active' ||
                         activeBooking.status === 'Confirmed'
-                      ? 'bg-blue-100 text-blue-900 dark:bg-blue-950/80 dark:text-blue-300'
+                      ? 'bg-sky-100 text-sky-900 dark:bg-sky-950/80 dark:text-sky-300'
                       : activeBooking.status === 'Cancelled'
                         ? 'bg-red-100 text-red-900 dark:bg-red-950/80 dark:text-red-300'
                         : 'bg-amber-100 text-amber-900 dark:bg-amber-950/80 dark:text-amber-300'
@@ -336,12 +353,12 @@ export const BookingIdFirestoreSearchBar: React.FC<
                 Status: {activeBooking.status}
               </span>
               <span className="px-2.5 py-1 rounded-lg text-xs font-extrabold bg-slate-200/80 dark:bg-slate-800 text-slate-800 dark:text-slate-200">
-                Stage: {activeBooking.workflowStage || 'Requested'}
+                Stage: {activeBooking.workflowStage || 'Confirmed'}
               </span>
               <span className="px-2.5 py-1 rounded-lg text-[11px] font-mono font-bold bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 inline-flex items-center gap-1">
                 <CheckCircle2 className="w-3.5 h-3.5" />
                 <span>
-                  Firestore Verified ({searchResult?.matchedBy || 'live-sync'} ·{' '}
+                  Supabase Verified ({searchResult?.matchedBy || 'live-sync'} ·{' '}
                   {searchResult?.latencyMs ?? 12}ms)
                 </span>
               </span>
@@ -417,7 +434,7 @@ export const BookingIdFirestoreSearchBar: React.FC<
               </div>
               <div className="grid grid-cols-2 gap-2 pt-1 text-[11px]">
                 <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-                  <div className="text-slate-500 font-bold">Pickup Date</div>
+                  <div className="text-slate-500 font-bold">Ride Date</div>
                   <div className="font-mono font-extrabold text-slate-900 dark:text-white">
                     {activeBooking.pickupDate}
                   </div>
@@ -430,29 +447,29 @@ export const BookingIdFirestoreSearchBar: React.FC<
                 </div>
               </div>
               <div className="space-y-1 pt-1 font-bold text-slate-700 dark:text-slate-300">
-                <div className="flex justify-between">
+                <div className="flex justify-between gap-2">
                   <span>Itinerary Type:</span>
-                  <span className="font-extrabold text-slate-900 dark:text-white">
+                  <span className="font-extrabold text-slate-900 dark:text-white text-right">
                     {activeBooking.tripType}
                   </span>
                 </div>
-                <div className="flex justify-between">
-                  <span>Vehicle Class:</span>
-                  <span className="font-extrabold text-amber-700 dark:text-amber-400">
-                    {activeBooking.vehicleCategory}
+                <div className="flex justify-between gap-2">
+                  <span>Vehicle:</span>
+                  <span className="font-extrabold text-amber-700 dark:text-amber-400 text-right">
+                    {activeBooking.vehicleTypeRaw || activeBooking.vehicleCategory}
                   </span>
                 </div>
-                <div className="flex justify-between">
-                  <span>Distance & Rate:</span>
-                  <span className="font-mono font-extrabold">
-                    {activeBooking.distanceKm} KM @ ₹{activeBooking.perKmRate}/KM
+                <div className="flex justify-between gap-2">
+                  <span>Billed Distance:</span>
+                  <span className="font-mono font-extrabold text-slate-900 dark:text-white">
+                    {activeBooking.distanceKm} KM
                   </span>
                 </div>
-                <div className="flex justify-between">
+                <div className="flex justify-between gap-2">
                   <span>Duration:</span>
                   <span className="font-mono font-extrabold text-emerald-700 dark:text-emerald-400">
                     {activeBooking.tripDays === 1
-                      ? '1 Day (Same Day Return)'
+                      ? '1 Day'
                       : `${activeBooking.tripDays} Days`}
                   </span>
                 </div>
@@ -466,14 +483,19 @@ export const BookingIdFirestoreSearchBar: React.FC<
               </div>
               <div className="space-y-1 font-mono text-[11px] font-bold text-slate-700 dark:text-slate-300">
                 <div className="flex justify-between">
-                  <span>Base Cab Fare:</span>
+                  <span>Base Cab Fare ({activeBooking.distanceKm} KM):</span>
                   <span className="font-extrabold text-slate-900 dark:text-white">
                     {formatINR(activeBooking.baseFare)}
                   </span>
                 </div>
                 <div className="flex justify-between">
-                  <span>Driver Allowance (Bata):</span>
-                  <span>{formatINR(activeBooking.driverAllowance)}</span>
+                  <span>
+                    Driver Allowance ({activeBooking.tripDays}{' '}
+                    {activeBooking.tripDays > 1 ? 'Days' : 'Day'}):
+                  </span>
+                  <span className="text-emerald-700 dark:text-emerald-400 font-extrabold">
+                    {formatINR(activeBooking.driverAllowance)}
+                  </span>
                 </div>
 
                 {/* Editable Highway Toll Tax & State Permit Tax Input Fields */}

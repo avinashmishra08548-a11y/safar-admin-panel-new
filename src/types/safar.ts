@@ -103,6 +103,8 @@ export interface Booking {
   syncedCollection?: string;
   timestampMs?: number;
   bookingCode?: string;
+  voucherCode?: string;
+  ridePin?: string;
   pickupDatetime?: string;
   vehicleTypeRaw?: string;
   rawStatus?: string;
@@ -451,6 +453,294 @@ export function formatINRDecimal(amount: number): string {
 }
 
 /**
+ * Exact 4-digit deterministic Ride Boarding PIN used by safarindiacabs.com
+ * (e.g., 'SIC2627' -> '3551' -> 'PIN 3551')
+ */
+export function computeRideBoardingPin(bookingId: string): string {
+  const clean = String(bookingId || 'SIC1001').toUpperCase().trim();
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < clean.length; i++) {
+    hash ^= clean.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const pin = 1000 + (Math.abs(hash) % 9000);
+  return String(pin);
+}
+
+/**
+ * Exact Voucher / Invoice Code used by safarindiacabs.com
+ * (e.g., 'SIC2627' -> 'VCR-SIC2627', or 'INV-SIC2627' when Completed)
+ */
+export function computeBookingVoucherCode(
+  bookingId: string,
+  status?: string
+): string {
+  const clean = String(bookingId || 'SIC1001').toUpperCase().trim();
+  const suffix = clean.replace(/^SIC-?/i, '') || '1001';
+  const isCompleted = String(status || '').toLowerCase().includes('complete');
+  return isCompleted ? `INV-SIC${suffix}` : `VCR-SIC${suffix}`;
+}
+
+/**
+ * Full descriptive vehicle title matching safarindiacabs.com My Rides view
+ */
+export function formatDescriptiveVehicleName(
+  rawVehicleType: string,
+  category: VehicleCategory
+): string {
+  const trimmed = String(rawVehicleType || '').trim();
+  if (trimmed.includes('(') && trimmed.includes(')')) {
+    return trimmed;
+  }
+  const lower = trimmed.toLowerCase();
+  if (lower.includes('hatch') || lower.includes('compact') || category === 'Hatchback') {
+    return 'Compact / Hatchback AC (WagonR, Tata Indica, Celerio, Tiago)';
+  }
+  if (lower.includes('innova') || lower.includes('crysta') || category === 'Innova Crysta') {
+    return 'Toyota Innova Crysta 7+1 AC';
+  }
+  if (lower.includes('suv') || lower.includes('ertiga') || category === 'SUV') {
+    return 'SUV / MUV 6+1 AC (Maruti Ertiga, Kia Carens, Scorpio)';
+  }
+  return 'Comfort Sedan AC (Swift Dzire, Hyundai Aura, Honda Amaze)';
+}
+
+/**
+ * Fixed Route Matrix & City-Pair Distance Resolver matching safarindiacabs.com
+ * Ensures routes like Patna -> Hajipur resolve to 27 KM, Base Cab Fare ₹446, Driver Allowance ₹220
+ */
+interface FixedRoutePricingSpec {
+  km: number;
+  isBiharJharkhandFixed: boolean;
+  rates?: {
+    Hatchback: number;
+    Sedan: number;
+    SUV: number;
+    'Innova Crysta': number;
+  };
+}
+
+const SAFAR_FIXED_ROUTE_SPECS: Record<string, FixedRoutePricingSpec> = {
+  'patna-hajipur': {
+    km: 27,
+    isBiharJharkhandFixed: true,
+    rates: { Hatchback: 699, Sedan: 780, SUV: 1050, 'Innova Crysta': 1299 },
+  },
+  'patna-danapur': {
+    km: 15,
+    isBiharJharkhandFixed: true,
+    rates: { Hatchback: 499, Sedan: 550, SUV: 750, 'Innova Crysta': 950 },
+  },
+  'patna-bihta': {
+    km: 34,
+    isBiharJharkhandFixed: true,
+    rates: { Hatchback: 780, Sedan: 850, SUV: 1150, 'Innova Crysta': 1399 },
+  },
+  'patna-arrah': {
+    km: 55,
+    isBiharJharkhandFixed: true,
+    rates: { Hatchback: 1099, Sedan: 1199, SUV: 1599, 'Innova Crysta': 1950 },
+  },
+  'patna-ara': {
+    km: 55,
+    isBiharJharkhandFixed: true,
+    rates: { Hatchback: 1099, Sedan: 1199, SUV: 1599, 'Innova Crysta': 1950 },
+  },
+  'patna-chhapra': {
+    km: 70,
+    isBiharJharkhandFixed: true,
+    rates: { Hatchback: 1299, Sedan: 1450, SUV: 1950, 'Innova Crysta': 2400 },
+  },
+  'patna-chapra': {
+    km: 70,
+    isBiharJharkhandFixed: true,
+    rates: { Hatchback: 1299, Sedan: 1450, SUV: 1950, 'Innova Crysta': 2400 },
+  },
+  'patna-muzaffarpur': {
+    km: 74,
+    isBiharJharkhandFixed: true,
+    rates: { Hatchback: 1350, Sedan: 1499, SUV: 1999, 'Innova Crysta': 2499 },
+  },
+  'patna-biharsharif': {
+    km: 74,
+    isBiharJharkhandFixed: true,
+    rates: { Hatchback: 1350, Sedan: 1499, SUV: 1999, 'Innova Crysta': 2450 },
+  },
+  'patna-nalanda': {
+    km: 88,
+    isBiharJharkhandFixed: true,
+    rates: { Hatchback: 1499, Sedan: 1680, SUV: 2250, 'Innova Crysta': 2750 },
+  },
+  'patna-rajgir': {
+    km: 102,
+    isBiharJharkhandFixed: true,
+    rates: { Hatchback: 1650, Sedan: 1850, SUV: 2450, 'Innova Crysta': 2999 },
+  },
+  'patna-gaya': {
+    km: 105,
+    isBiharJharkhandFixed: true,
+    rates: { Hatchback: 1699, Sedan: 1899, SUV: 2550, 'Innova Crysta': 3100 },
+  },
+  'patna-bodhgaya': {
+    km: 118,
+    isBiharJharkhandFixed: true,
+    rates: { Hatchback: 1850, Sedan: 2050, SUV: 2750, 'Innova Crysta': 3350 },
+  },
+  'patna-begusarai': {
+    km: 125,
+    isBiharJharkhandFixed: true,
+    rates: { Hatchback: 1950, Sedan: 2150, SUV: 2899, 'Innova Crysta': 3500 },
+  },
+  'patna-darbhanga': {
+    km: 138,
+    isBiharJharkhandFixed: true,
+    rates: { Hatchback: 2099, Sedan: 2299, SUV: 3100, 'Innova Crysta': 3750 },
+  },
+  'patna-samastipur': {
+    km: 95,
+    isBiharJharkhandFixed: true,
+    rates: { Hatchback: 1599, Sedan: 1799, SUV: 2399, 'Innova Crysta': 2899 },
+  },
+  'patna-siwan': {
+    km: 135,
+    isBiharJharkhandFixed: true,
+    rates: { Hatchback: 2050, Sedan: 2250, SUV: 2999, 'Innova Crysta': 3650 },
+  },
+  'patna-motihari': {
+    km: 152,
+    isBiharJharkhandFixed: true,
+    rates: { Hatchback: 2250, Sedan: 2499, SUV: 3350, 'Innova Crysta': 4100 },
+  },
+  'patna-bettiah': {
+    km: 192,
+    isBiharJharkhandFixed: true,
+    rates: { Hatchback: 2699, Sedan: 2999, SUV: 3950, 'Innova Crysta': 4750 },
+  },
+  'patna-sasaram': {
+    km: 155,
+    isBiharJharkhandFixed: true,
+    rates: { Hatchback: 2250, Sedan: 2499, SUV: 3350, 'Innova Crysta': 4100 },
+  },
+  'patna-buxar': {
+    km: 128,
+    isBiharJharkhandFixed: true,
+    rates: { Hatchback: 1950, Sedan: 2150, SUV: 2899, 'Innova Crysta': 3500 },
+  },
+  'patna-bhagalpur': {
+    km: 225,
+    isBiharJharkhandFixed: true,
+    rates: { Hatchback: 3150, Sedan: 3450, SUV: 4600, 'Innova Crysta': 5600 },
+  },
+  'patna-purnia': {
+    km: 310,
+    isBiharJharkhandFixed: true,
+    rates: { Hatchback: 4100, Sedan: 4499, SUV: 5900, 'Innova Crysta': 7200 },
+  },
+  'patna-deoghar': {
+    km: 255,
+    isBiharJharkhandFixed: true,
+    rates: { Hatchback: 3450, Sedan: 3799, SUV: 4999, 'Innova Crysta': 6100 },
+  },
+  'patna-ranchi': {
+    km: 325,
+    isBiharJharkhandFixed: true,
+    rates: { Hatchback: 4299, Sedan: 4699, SUV: 6250, 'Innova Crysta': 7550 },
+  },
+  'ranchi-jamshedpur': {
+    km: 130,
+    isBiharJharkhandFixed: true,
+    rates: { Hatchback: 1899, Sedan: 2099, SUV: 2799, 'Innova Crysta': 3450 },
+  },
+  'ranchi-dhanbad': {
+    km: 150,
+    isBiharJharkhandFixed: true,
+    rates: { Hatchback: 2099, Sedan: 2350, SUV: 3150, 'Innova Crysta': 3850 },
+  },
+  'ranchi-bokaro': {
+    km: 112,
+    isBiharJharkhandFixed: true,
+    rates: { Hatchback: 1699, Sedan: 1899, SUV: 2499, 'Innova Crysta': 3100 },
+  },
+  'delhi-agra': { km: 230, isBiharJharkhandFixed: false },
+  'delhi-jaipur': { km: 275, isBiharJharkhandFixed: false },
+  'delhi-chandigarh': { km: 250, isBiharJharkhandFixed: false },
+  'delhi-haridwar': { km: 220, isBiharJharkhandFixed: false },
+  'delhi-rishikesh': { km: 245, isBiharJharkhandFixed: false },
+  'delhi-dehradun': { km: 255, isBiharJharkhandFixed: false },
+  'delhi-shimla': { km: 345, isBiharJharkhandFixed: false },
+  'delhi-manali': { km: 535, isBiharJharkhandFixed: false },
+  'delhi-amritsar': { km: 450, isBiharJharkhandFixed: false },
+  'delhi-lucknow': { km: 530, isBiharJharkhandFixed: false },
+};
+
+function extractPrimaryCityToken(location: string): string {
+  const firstPart = String(location || '')
+    .toLowerCase()
+    .split(',')[0]
+    .replace(/\b(new|city|junction|airport|station|bihar|jharkhand|up|delhi|ncr)\b/g, ' ')
+    .trim();
+  const clean = firstPart.replace(/[^a-z]/g, '');
+  if (!clean && String(location || '').toLowerCase().includes('delhi')) {
+    return 'delhi';
+  }
+  return clean;
+}
+
+export function resolveRouteDistanceAndFixedFare(
+  pickupCity: string,
+  dropCity: string,
+  vehicleCategory: VehicleCategory,
+  tripType: TripType,
+  tripDays: number
+): {
+  distanceKm: number;
+  baseFare?: number;
+  driverAllowance?: number;
+  isFixedRoute: boolean;
+} {
+  const c1 = extractPrimaryCityToken(pickupCity);
+  const c2 = extractPrimaryCityToken(dropCity);
+  const keyForward = `${c1}-${c2}`;
+  const keyReverse = `${c2}-${c1}`;
+  const spec =
+    SAFAR_FIXED_ROUTE_SPECS[keyForward] || SAFAR_FIXED_ROUTE_SPECS[keyReverse];
+
+  const isOneWay = tripType === 'One Way Outstation';
+  const days = Math.max(1, tripDays);
+
+  if (spec) {
+    const distanceKm = isOneWay ? spec.km : spec.km * 2;
+    if (spec.isBiharJharkhandFixed && spec.rates) {
+      const oneWayFixedTotal =
+        spec.rates[vehicleCategory] || spec.rates.Sedan || 780;
+      const routeFixedTotal = isOneWay
+        ? oneWayFixedTotal
+        : Math.round(oneWayFixedTotal * 1.82);
+      const driverAllowance = (isOneWay ? 220 : 250) * days;
+      const preGst = Math.round(routeFixedTotal / 1.05);
+      const baseFare = Math.max(250, preGst - driverAllowance);
+      return {
+        distanceKm,
+        baseFare,
+        driverAllowance,
+        isFixedRoute: true,
+      };
+    }
+    return {
+      distanceKm,
+      driverAllowance: 260 * days,
+      isFixedRoute: false,
+    };
+  }
+
+  return {
+    distanceKm: 250,
+    driverAllowance: 260 * days,
+    isFixedRoute: false,
+  };
+}
+
+/**
  * Converts a numeric INR amount into formal Indian English words
  * e.g. 7860 -> "Rupees Seven Thousand Eight Hundred and Sixty Only"
  */
@@ -535,8 +825,7 @@ export function numberToIndianWords(amount: number): string {
 }
 
 /**
- * Identifies legacy sample/demo bookings (SIC2601–SIC2606) so they are
- * automatically stripped from local storage and Firestore.
+ * Identifies legacy sample/demo bookings so they are stripped from local storage.
  */
 const LEGACY_SAMPLE_CUSTOMERS = new Set([
   'rajeshwari sharma',
@@ -548,13 +837,11 @@ const LEGACY_SAMPLE_CUSTOMERS = new Set([
   'amitabh verma',
   'gaurav malhotra',
   'priya nair',
-  'rohit kumar',
 ]);
 
 const LEGACY_SAMPLE_BOOKING_IDS = new Set([
   'SIC2601',
   'SIC2602',
-  'SIC2603',
   'SIC2604',
   'SIC2605',
   'SIC2606',
@@ -760,9 +1047,9 @@ export function sortBookingsNewestFirst(list: Booking[]): Booking[] {
 }
 
 /**
- * Normalizes any incoming booking document from Firestore (whether written by the
- * Customer Android App, Customer Website safarindiacabs.com, or Admin Panel) into
- * a complete, type-safe Booking record so no customer booking is ever missed.
+ * Normalizes any incoming booking document from Supabase (`public.bookings`) or
+ * Customer Website `safarindiacabs.com` into a complete, type-safe Booking record
+ * including Billed Distance, Base Cab Fare, Driver Allowance, Voucher Code, and Ride PIN.
  */
 export function normalizeIncomingBooking(
   docId: string,
@@ -784,7 +1071,6 @@ export function normalizeIncomingBooking(
   const explicitDigits = explicitId.replace(/\D/g, '');
   const docDigits = String(docId || '').replace(/\D/g, '');
 
-  // Deterministic hash from docId so auto-generated Firestore IDs never collide
   const docHash = Math.abs(
     String(docId || '0')
       .split('')
@@ -919,6 +1205,7 @@ export function normalizeIncomingBooking(
           rawCat.includes('carens')
         ? 'SUV'
         : rawCat.includes('hatch') ||
+            rawCat.includes('compact') ||
             rawCat.includes('wagon') ||
             rawCat.includes('tiago')
           ? 'Hatchback'
@@ -933,11 +1220,6 @@ export function normalizeIncomingBooking(
           ? 11
           : 13;
 
-  const distanceKm = Math.max(
-    1,
-    Number(raw.distanceKm || raw.distance_km || raw.distance || raw.km || 250)
-  );
-  // Default to 1 Day (Same Day) unless explicitly > 1
   const tripDays = Math.max(
     1,
     Number(raw.tripDays || raw.trip_days || raw.days || raw.durationDays || 1)
@@ -946,6 +1228,23 @@ export function normalizeIncomingBooking(
     raw.sameDayReturn !== undefined
       ? Boolean(raw.sameDayReturn)
       : tripType === 'Round Trip Outstation' && tripDays === 1;
+
+  // Resolve route distance & safarindiacabs.com fixed-route breakdown when not explicitly stored in Supabase
+  const routeResolved = resolveRouteDistanceAndFixedFare(
+    pickupCity,
+    dropCity,
+    vehicleCategory,
+    tripType,
+    tripDays
+  );
+
+  const explicitDistanceKm = Number(
+    raw.distanceKm || raw.distance_km || raw.distance || raw.km || 0
+  );
+  const distanceKm = Math.max(
+    1,
+    explicitDistanceKm > 0 ? explicitDistanceKm : routeResolved.distanceKm
+  );
 
   const perKmRate = Math.max(
     5,
@@ -964,10 +1263,15 @@ export function normalizeIncomingBooking(
     0,
     Number(raw.state_tax ?? raw.stateTax ?? raw.permitCharges ?? 0)
   );
-  const driverAllowance = Math.max(
-    0,
-    Number(raw.driverAllowance ?? raw.driver_allowance ?? raw.driverBata ?? 0)
+
+  const explicitDriverAllowance = Number(
+    raw.driverAllowance ?? raw.driver_allowance ?? raw.driverBata ?? -1
   );
+  const driverAllowance =
+    explicitDriverAllowance > 0
+      ? explicitDriverAllowance
+      : routeResolved.driverAllowance ?? 220 * tripDays;
+
   const nightCharges = Math.max(
     0,
     Number(raw.nightCharges ?? raw.night_charges ?? 0)
@@ -987,22 +1291,24 @@ export function normalizeIncomingBooking(
       0
   );
 
-  // If row came from Supabase with total_fare, toll_charges, state_tax, derive baseFare cleanly if not explicitly provided
   const explicitBaseFare = Number(raw.baseFare || raw.base_fare || 0);
   const preTaxFromTotal =
     rawTotal > 0 ? Math.round(rawTotal / 1.05) : Math.round(distanceKm * perKmRate);
+
   const baseFare =
     explicitBaseFare > 0
       ? explicitBaseFare
-      : Math.max(
-          0,
-          preTaxFromTotal -
-            driverAllowance -
-            tollTax -
-            stateTax -
-            nightCharges +
-            marketDiscount
-        );
+      : routeResolved.isFixedRoute && routeResolved.baseFare
+        ? routeResolved.baseFare
+        : Math.max(
+            0,
+            preTaxFromTotal -
+              driverAllowance -
+              tollTax -
+              stateTax -
+              nightCharges +
+              marketDiscount
+          );
 
   const computedTaxable = Math.max(
     0,
@@ -1016,12 +1322,12 @@ export function normalizeIncomingBooking(
   const gstAmount =
     Number(raw.gstAmount ?? raw.gst_amount ?? -1) >= 0
       ? Number(raw.gstAmount ?? raw.gst_amount)
-      : rawTotal > 0 && explicitBaseFare === 0
+      : rawTotal > 0 && explicitBaseFare === 0 && !routeResolved.isFixedRoute
         ? Math.max(0, Math.round(rawTotal) - computedTaxable)
         : Math.round(computedTaxable * 0.05);
 
   const totalFare =
-    rawTotal > 0 && explicitBaseFare === 0
+    rawTotal > 0
       ? Math.round(rawTotal)
       : computedTaxable + gstAmount;
 
@@ -1060,7 +1366,7 @@ export function normalizeIncomingBooking(
       ? 'Full Paid'
       : '20% Advance';
 
-  const rawStatus = String(raw.status || 'Pending').toLowerCase();
+  const rawStatus = String(raw.status || 'Confirmed').toLowerCase();
   const hasDriverAssigned = Boolean(
     (raw.driver_name || raw.driverName) &&
       (raw.vehicle_number || raw.vehicleNumber)
@@ -1076,6 +1382,8 @@ export function normalizeIncomingBooking(
         : rawStatus.includes('active') ||
             rawStatus.includes('started') ||
             rawStatus.includes('ongoing') ||
+            rawStatus.includes('pickup') ||
+            rawStatus.includes('ready') ||
             rawStatus.includes('trip')
           ? 'Active'
           : rawStatus.includes('confirm')
@@ -1086,6 +1394,21 @@ export function normalizeIncomingBooking(
 
   const createdAtVal =
     (raw.created_at as string) || (raw.createdAt as Timestamp | string) || null;
+
+  const voucherCode = String(
+    raw.voucher_code ||
+      raw.voucherCode ||
+      computeBookingVoucherCode(bookingId, status)
+  ).trim();
+
+  const ridePin = String(
+    raw.ride_pin || raw.ridePin || computeRideBoardingPin(bookingId)
+  ).trim();
+
+  const descriptiveVehicle = formatDescriptiveVehicleName(
+    String(raw.vehicle_type || raw.vehicleCategory || vehicleCategory),
+    vehicleCategory
+  );
 
   const normalized: Booking = {
     bookingId,
@@ -1121,10 +1444,12 @@ export function normalizeIncomingBooking(
       (status === 'Completed'
         ? 'Trip Completed'
         : status === 'Active'
-          ? 'Trip Started'
-          : status === 'Driver Allotted' || status === 'Confirmed'
+          ? 'Driver Reached Pickup'
+          : status === 'Driver Allotted'
             ? 'Driver Assigned'
-            : 'Requested'),
+            : status === 'Confirmed'
+              ? 'Confirmed'
+              : 'Requested'),
     bookingSource:
       (raw.bookingSource as BookingSource) ||
       (raw.booking_source as BookingSource) ||
@@ -1139,14 +1464,14 @@ export function normalizeIncomingBooking(
     vehicleModel: String(
       raw.vehicle_model ||
         raw.vehicleModel ||
-        (raw.vehicle_type ? `${raw.vehicle_type} AC` : '')
+        descriptiveVehicle
     ),
     invoiceNumber: String(
       raw.invoice_number ||
         raw.invoiceNumber ||
         (status === 'Completed'
-          ? `SIC-2026-${bookingId.replace(/\D/g, '') || '2608'}`
-          : '')
+          ? `INV-SIC${bookingId.replace(/\D/g, '') || '2608'}`
+          : voucherCode)
     ),
     invoiceReady: Boolean(
       raw.invoice_ready ?? raw.invoiceReady ?? status === 'Completed'
@@ -1164,11 +1489,11 @@ export function normalizeIncomingBooking(
       extractTimestampMs(raw.bookedAt) ||
       Number(raw.timestampMs || Date.now()),
     bookingCode: rawBookingCode || bookingId,
+    voucherCode,
+    ridePin,
     pickupDatetime:
-      rawPickupDatetime || `${pickupDate} ${pickupTime}`.trim(),
-    vehicleTypeRaw: String(
-      raw.vehicle_type || raw.vehicleCategory || vehicleCategory
-    ).trim(),
+      rawPickupDatetime || `${pickupDate} · ${pickupTime}`.trim(),
+    vehicleTypeRaw: descriptiveVehicle,
     rawStatus: String(
       raw.status ||
         (status === 'Driver Allotted'
