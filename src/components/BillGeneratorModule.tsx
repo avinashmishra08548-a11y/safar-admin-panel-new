@@ -22,7 +22,7 @@ import {
 } from '../types/safar';
 import {
   bookingToStandardBillDraft,
-  calculateOlaRouteDistance,
+  calculateGoogleRouteDistance,
   downloadBillAsPdf,
   shareBillPdfOnWhatsApp,
   getFormattedDigitalSignTimestamp,
@@ -278,7 +278,7 @@ export const BillGeneratorModule: React.FC<BillGeneratorModuleProps> = ({
     if (!draft.pickupCity.trim() || !draft.dropCity.trim()) return;
     setDetectingKm(true);
     try {
-      const res = await calculateOlaRouteDistance(
+      const res = await calculateGoogleRouteDistance(
         draft.pickupCity,
         draft.dropCity,
         draft.tripType

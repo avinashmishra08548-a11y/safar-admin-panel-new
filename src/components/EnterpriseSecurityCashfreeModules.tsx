@@ -173,6 +173,9 @@ export const CashfreePaymentsModule: React.FC<{
   const [loading, setLoading] = useState(true);
   const [configured, setConfigured] = useState(false);
   const [webhookSecretConfigured, setWebhookSecretConfigured] = useState(false);
+  const [webhookAuthSource, setWebhookAuthSource] = useState<
+    'CUSTOM_WEBHOOK_SECRET' | 'CLIENT_SECRET' | 'UNCONFIGURED'
+  >('UNCONFIGURED');
   const [environment, setEnvironment] = useState<'PRODUCTION' | 'SANDBOX'>('PRODUCTION');
   const [webhookPath, setWebhookPath] = useState('/api/webhooks/cashfree');
   const [transactions, setTransactions] = useState<CashfreeTransactionRecord[]>([]);
@@ -198,6 +201,7 @@ export const CashfreePaymentsModule: React.FC<{
       const res = await adminApi.getCashfreeStatus();
       setConfigured(res.configured);
       setWebhookSecretConfigured(res.webhookSecretConfigured);
+      setWebhookAuthSource(res.webhookAuthSource || (res.webhookSecretConfigured ? 'CLIENT_SECRET' : 'UNCONFIGURED'));
       setEnvironment(res.environment);
       setWebhookPath(res.webhookUrlPath);
       setTransactions(res.transactions);
@@ -395,7 +399,13 @@ export const CashfreePaymentsModule: React.FC<{
           </div>
           <p className="text-[#64748B] dark:text-slate-400">
             Webhook Endpoint: <code className="font-mono text-[#172033] dark:text-slate-200">{webhookPath}</code>{' '}
-            ({webhookSecretConfigured ? 'HMAC-SHA256 Secret Active' : 'Set CASHFREE_WEBHOOK_SECRET to verify live webhooks'}). Secret keys are never sent to the browser.
+            (
+            {webhookSecretConfigured
+              ? webhookAuthSource === 'CUSTOM_WEBHOOK_SECRET'
+                ? 'HMAC-SHA256 Active via CASHFREE_WEBHOOK_SECRET'
+                : 'HMAC-SHA256 Active via CASHFREE_SECRET_KEY (Cashfree PG Default)'
+              : 'Set CASHFREE_SECRET_KEY in server env — Cashfree PG signs webhooks using your API Client Secret automatically'}
+            ). Secret keys are never sent to the browser.
           </p>
         </div>
 
@@ -1503,15 +1513,19 @@ export const EnterpriseSettingsModule: React.FC<{
               </span>
             </div>
             <div className="flex items-center justify-between py-1.5 border-b border-[#E2E8F0] dark:border-slate-800">
-              <span>CASHFREE_WEBHOOK_SECRET</span>
+              <span>CASHFREE WEBHOOK VERIFICATION</span>
               <span className={integrations?.cashfreeWebhookConfigured ? 'text-[#0F9D91] font-semibold' : 'text-amber-600 font-semibold'}>
-                {integrations?.cashfreeWebhookConfigured ? 'Configured' : 'Action Required'}
+                {integrations?.cashfreeWebhookConfigured
+                  ? integrations?.cashfreeWebhookSource === 'CUSTOM_WEBHOOK_SECRET'
+                    ? 'Active (Custom Webhook Secret)'
+                    : 'Active (via CASHFREE_SECRET_KEY)'
+                  : 'Uses CASHFREE_SECRET_KEY'}
               </span>
             </div>
             <div className="flex items-center justify-between py-1.5 border-b border-[#E2E8F0] dark:border-slate-800">
-              <span>OLA_MAPS_API_KEY (Server Proxy)</span>
-              <span className={integrations?.olaMapsConfigured ? 'text-[#0F9D91] font-semibold' : 'text-[#64748B]'}>
-                {integrations?.olaMapsConfigured ? 'Configured' : 'Optional (Matrix Fallback Active)'}
+              <span>GOOGLE_MAPS_API_KEY (Places &amp; Routes Proxy)</span>
+              <span className={integrations?.googleMapsConfigured ? 'text-[#0F9D91] font-semibold' : 'text-[#64748B]'}>
+                {integrations?.googleMapsConfigured ? 'Configured' : 'Set in Server Env (Matrix Fallback Active)'}
               </span>
             </div>
             <div className="flex items-center justify-between py-1.5">

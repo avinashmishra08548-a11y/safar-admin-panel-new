@@ -287,17 +287,12 @@ export const OFFICIAL_TAGLINE = 'Your Journey, Our Priority';
 export const ANDROID_PACKAGE_NAME = 'com.safarindiacabs.app';
 
 /* ============================================================================
- * OLA MAPS, CASHFREE & META WHATSAPP SERVER-MANAGED CONFIG REFERENCES
+ * GOOGLE MAPS PLATFORM, CASHFREE & META WHATSAPP SERVER-MANAGED CONFIG REFERENCES
  * Secrets are strictly loaded on the server / Supabase Edge Functions — never in browser bundles.
  * ========================================================================== */
-export const OLA_MAPS_CONFIG = {
-  apiKey: '',
-  clientId: '',
-  clientSecret: '',
-  autocompleteEndpoint: '/api/admin/ola-maps/autocomplete',
-  detailsEndpoint: '/api/admin/ola-maps/details',
-  directionsEndpoint: '/api/admin/ola-maps/directions',
-  distanceMatrixEndpoint: '/api/admin/ola-maps/distance-matrix',
+export const GOOGLE_MAPS_CONFIG = {
+  autocompleteEndpoint: '/api/admin/google-maps/autocomplete',
+  routeEndpoint: '/api/admin/google-maps/route',
 } as const;
 
 export const WHATSAPP_CLOUD_CONFIG = {
@@ -368,9 +363,8 @@ export interface GatewayConfig {
   autoSplitAdvance20Pct: boolean;
   upiIntentEnabled: boolean;
   merchantUpiId: string;
-  olaMapsEnabled: boolean;
-  olaMapsApiKey: string;
-  olaMapsClientId: string;
+  googleMapsEnabled: boolean;
+  googleMapsRegion: string;
   smsGatewayProvider: 'MSG91' | 'Fast2SMS';
   smsEnabled: boolean;
   smsSenderId: string;
@@ -410,9 +404,8 @@ export const DEFAULT_GATEWAY_CONFIG: GatewayConfig = {
   autoSplitAdvance20Pct: true,
   upiIntentEnabled: true,
   merchantUpiId: 'safarindiacabs@icici',
-  olaMapsEnabled: true,
-  olaMapsApiKey: '',
-  olaMapsClientId: '',
+  googleMapsEnabled: true,
+  googleMapsRegion: 'IN',
   smsGatewayProvider: 'MSG91',
   smsEnabled: true,
   smsSenderId: 'SAFRCB',

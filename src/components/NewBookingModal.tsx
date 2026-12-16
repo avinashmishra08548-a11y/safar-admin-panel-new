@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
   Booking,
   TariffPlan,
@@ -16,11 +16,11 @@ import {
   formatINR,
 } from '../types/safar';
 import {
-  searchOlaPlaces,
-  calculateOlaRouteDistance,
+  searchGooglePlaces,
+  calculateGoogleRouteDistance,
   triggerRazorpayAdvancePayment,
   triggerAutomatedWhatsAppWorkflow,
-  OlaPlaceSuggestion,
+  GooglePlaceSuggestion,
 } from '../lib/pdfAndApis';
 import {
   X,
@@ -105,13 +105,13 @@ export const NewBookingModal: React.FC<NewBookingModalProps> = ({
   const [includeStateTax, setIncludeStateTax] = useState(true);
   const [paymentMode, setPaymentMode] = useState<PaymentMode>('20% Advance');
 
-  // Ola Maps Live Location & KM Detection State
+  // Google Maps Platform Live Autocomplete (Places API New) & Routes API KM Detection State
   const [pickupSuggestions, setPickupSuggestions] = useState<
-    OlaPlaceSuggestion[]
+    GooglePlaceSuggestion[]
   >([]);
-  const [dropSuggestions, setDropSuggestions] = useState<OlaPlaceSuggestion[]>(
-    []
-  );
+  const [dropSuggestions, setDropSuggestions] = useState<
+    GooglePlaceSuggestion[]
+  >([]);
   const [pickupCoords, setPickupCoords] = useState<{
     lat: number;
     lng: number;
@@ -120,10 +120,32 @@ export const NewBookingModal: React.FC<NewBookingModalProps> = ({
     lat: number;
     lng: number;
   } | null>(null);
+  const [pickupPlaceId, setPickupPlaceId] = useState<string | null>(null);
+  const [dropPlaceId, setDropPlaceId] = useState<string | null>(null);
   const [detectingRoute, setDetectingRoute] = useState(false);
-  const [olaRouteInfo, setOlaRouteInfo] = useState<string | null>(
-    'Ola Maps Active: 230 KM One-Way (460 KM Round-Trip · ~4 hr 25 min)'
+  const [routeInfoText, setRouteInfoText] = useState<string | null>(
+    'Google Maps Platform Ready: 230 KM One-Way (460 KM Round-Trip · ~4 hr 25 min)'
   );
+
+  const pickupDebounceRef = useRef<number | null>(null);
+  const dropDebounceRef = useRef<number | null>(null);
+  const pickupSessionTokenRef = useRef<string>(
+    typeof crypto !== 'undefined' && 'randomUUID' in crypto
+      ? crypto.randomUUID()
+      : `sic-p-${Date.now()}`
+  );
+  const dropSessionTokenRef = useRef<string>(
+    typeof crypto !== 'undefined' && 'randomUUID' in crypto
+      ? crypto.randomUUID()
+      : `sic-d-${Date.now()}`
+  );
+
+  useEffect(() => {
+    return () => {
+      if (pickupDebounceRef.current) window.clearTimeout(pickupDebounceRef.current);
+      if (dropDebounceRef.current) window.clearTimeout(dropDebounceRef.current);
+    };
+  }, []);
 
   // Razorpay 20% Advance Payment State
   const [processingRazorpay, setProcessingRazorpay] = useState(false);
@@ -169,27 +191,31 @@ export const NewBookingModal: React.FC<NewBookingModalProps> = ({
     );
   }, [tariffs, vehicleCategory]);
 
-  // Trigger Ola Maps Route KM calculation
-  const runOlaDistanceCalculation = async (
+  // Trigger Google Maps Platform Routes API KM calculation
+  const runGoogleRouteCalculation = async (
     nextPickup: string,
     nextDrop: string,
     nextTripType: TripType,
     pCoords = pickupCoords,
-    dCoords = dropCoords
+    dCoords = dropCoords,
+    pPlaceId = pickupPlaceId,
+    dPlaceId = dropPlaceId
   ) => {
     if (!nextPickup.trim() || !nextDrop.trim()) return;
     setDetectingRoute(true);
     try {
-      const res = await calculateOlaRouteDistance(
+      const res = await calculateGoogleRouteDistance(
         nextPickup,
         nextDrop,
         nextTripType,
         pCoords,
-        dCoords
+        dCoords,
+        pPlaceId,
+        dPlaceId
       );
       setDistanceKm(res.recommendedTripDistanceKm);
       setTripDays(res.recommendedDays);
-      setOlaRouteInfo(
+      setRouteInfoText(
         `${res.source}: ${res.oneWayDistanceKm} KM One-Way → ${res.recommendedTripDistanceKm} KM (${res.recommendedDays} Day · Est. ${res.estimatedDurationText})`
       );
     } finally {
@@ -197,45 +223,86 @@ export const NewBookingModal: React.FC<NewBookingModalProps> = ({
     }
   };
 
-  const handlePickupInputChange = async (val: string) => {
+  const handlePickupInputChange = (val: string) => {
     setPickupCity(val);
-    if (val.trim().length >= 2) {
-      const results = await searchOlaPlaces(val);
-      setPickupSuggestions(results);
-    } else {
+    setPickupPlaceId(null);
+    if (pickupDebounceRef.current) {
+      window.clearTimeout(pickupDebounceRef.current);
+    }
+    if (val.trim().length < 2) {
       setPickupSuggestions([]);
+      return;
     }
+    pickupDebounceRef.current = window.setTimeout(async () => {
+      const results = await searchGooglePlaces(
+        val,
+        pickupSessionTokenRef.current
+      );
+      setPickupSuggestions(results);
+    }, 300);
   };
 
-  const handleDropInputChange = async (val: string) => {
+  const handleDropInputChange = (val: string) => {
     setDropCity(val);
-    if (val.trim().length >= 2) {
-      const results = await searchOlaPlaces(val);
-      setDropSuggestions(results);
-    } else {
-      setDropSuggestions([]);
+    setDropPlaceId(null);
+    if (dropDebounceRef.current) {
+      window.clearTimeout(dropDebounceRef.current);
     }
+    if (val.trim().length < 2) {
+      setDropSuggestions([]);
+      return;
+    }
+    dropDebounceRef.current = window.setTimeout(async () => {
+      const results = await searchGooglePlaces(val, dropSessionTokenRef.current);
+      setDropSuggestions(results);
+    }, 300);
   };
 
-  const handleSelectPickupSuggestion = (s: OlaPlaceSuggestion) => {
+  const handleSelectPickupSuggestion = (s: GooglePlaceSuggestion) => {
     setPickupCity(s.mainText);
-    const coords = { lat: s.lat, lng: s.lng };
+    const coords =
+      typeof s.lat === 'number' && typeof s.lng === 'number'
+        ? { lat: s.lat, lng: s.lng }
+        : null;
     setPickupCoords(coords);
+    setPickupPlaceId(s.placeId);
     setPickupSuggestions([]);
-    runOlaDistanceCalculation(s.mainText, dropCity, tripType, coords, dropCoords);
+    pickupSessionTokenRef.current =
+      typeof crypto !== 'undefined' && 'randomUUID' in crypto
+        ? crypto.randomUUID()
+        : `sic-p-${Date.now()}`;
+    void runGoogleRouteCalculation(
+      s.description || s.mainText,
+      dropCity,
+      tripType,
+      coords,
+      dropCoords,
+      s.placeId,
+      dropPlaceId
+    );
   };
 
-  const handleSelectDropSuggestion = (s: OlaPlaceSuggestion) => {
+  const handleSelectDropSuggestion = (s: GooglePlaceSuggestion) => {
     setDropCity(s.mainText);
-    const coords = { lat: s.lat, lng: s.lng };
+    const coords =
+      typeof s.lat === 'number' && typeof s.lng === 'number'
+        ? { lat: s.lat, lng: s.lng }
+        : null;
     setDropCoords(coords);
+    setDropPlaceId(s.placeId);
     setDropSuggestions([]);
-    runOlaDistanceCalculation(
+    dropSessionTokenRef.current =
+      typeof crypto !== 'undefined' && 'randomUUID' in crypto
+        ? crypto.randomUUID()
+        : `sic-d-${Date.now()}`;
+    void runGoogleRouteCalculation(
       pickupCity,
-      s.mainText,
+      s.description || s.mainText,
       tripType,
       pickupCoords,
-      coords
+      coords,
+      pickupPlaceId,
+      s.placeId
     );
   };
 
@@ -246,15 +313,15 @@ export const NewBookingModal: React.FC<NewBookingModalProps> = ({
       setDistanceKm(80);
       setTripDays(1);
       setIncludeStateTax(false);
-      setOlaRouteInfo('Local 8Hr / 80 KM City Package Selected');
+      setRouteInfoText('Local 8Hr / 80 KM City Package Selected');
     } else if (nextType === 'Airport Transfer') {
       setDistanceKm(40);
       setTripDays(1);
       setIncludeStateTax(false);
-      setOlaRouteInfo('Airport Pickup / Drop Transfer Package');
+      setRouteInfoText('Airport Pickup / Drop Transfer Package');
     } else {
       setIncludeStateTax(true);
-      runOlaDistanceCalculation(pickupCity, dropCity, nextType);
+      void runGoogleRouteCalculation(pickupCity, dropCity, nextType);
     }
   };
 
@@ -555,7 +622,7 @@ export const NewBookingModal: React.FC<NewBookingModalProps> = ({
                 </span>
               </h2>
               <p className="text-xs font-medium text-slate-300 mt-0.5">
-                Live Ola Maps KM Detection · Razorpay 20% Advance · Meta WhatsApp Cloud API ({WHATSAPP_CLOUD_CONFIG.phoneNumberId})
+                Google Maps Platform Places &amp; Routes · Cashfree 20% Advance · Meta WhatsApp Cloud API
               </p>
             </div>
           </div>
@@ -655,34 +722,34 @@ export const NewBookingModal: React.FC<NewBookingModalProps> = ({
             </div>
           </div>
 
-          {/* Section 2: Trip Route, Ola Maps Autocomplete & KM Detection */}
+          {/* Section 2: Trip Route, Google Maps Platform Autocomplete & Routes KM Detection */}
           <div className="space-y-3 pt-3 border-t-2 border-slate-100 dark:border-slate-800">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-extrabold uppercase tracking-wider text-slate-800 dark:text-amber-400 flex items-center gap-1.5">
                 <MapPin className="w-3.5 h-3.5" />
-                2. Route (Ola Maps Live Autocomplete & Auto KM Detection)
+                2. Route (Google Maps Live Autocomplete &amp; Routes KM Detection)
               </span>
 
               <button
                 type="button"
                 disabled={detectingRoute}
                 onClick={() =>
-                  runOlaDistanceCalculation(pickupCity, dropCity, tripType)
+                  void runGoogleRouteCalculation(pickupCity, dropCity, tripType)
                 }
                 className="px-3 py-1.5 text-xs font-extrabold bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg inline-flex items-center gap-1.5 shadow-xs cursor-pointer"
               >
                 <Navigation className="w-3.5 h-3.5" />
                 <span>
                   {detectingRoute
-                    ? 'Detecting via Ola Maps...'
-                    : 'Auto-Detect KM via Ola Maps API'}
+                    ? 'Detecting via Google Maps...'
+                    : 'Auto-Detect KM via Google Maps'}
                 </span>
               </button>
             </div>
 
-            {olaRouteInfo && (
+            {routeInfoText && (
               <div className="px-3.5 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-800 text-xs font-bold text-emerald-900 dark:text-emerald-300 flex items-center justify-between gap-2">
-                <span>{olaRouteInfo}</span>
+                <span>{routeInfoText}</span>
                 <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-emerald-600 text-white">
                   {distanceKm} KM
                 </span>
@@ -748,10 +815,10 @@ export const NewBookingModal: React.FC<NewBookingModalProps> = ({
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-4 gap-3.5">
-              {/* Pickup Input with Ola Maps Autocomplete Dropdown */}
+              {/* Pickup Input with Google Maps Places API (New) Autocomplete Dropdown */}
               <div className="sm:col-span-2 space-y-1 relative">
                 <label className="block text-xs font-bold text-slate-800 dark:text-slate-200">
-                  Pickup Location (Ola Maps Autocomplete) *
+                  Pickup Location (Google Maps Autocomplete) *
                 </label>
                 <input
                   type="text"
@@ -788,10 +855,10 @@ export const NewBookingModal: React.FC<NewBookingModalProps> = ({
                 )}
               </div>
 
-              {/* Drop Input with Ola Maps Autocomplete Dropdown */}
+              {/* Drop Input with Google Maps Places API (New) Autocomplete Dropdown */}
               <div className="sm:col-span-2 space-y-1 relative">
                 <label className="block text-xs font-bold text-slate-800 dark:text-slate-200">
-                  Drop Destination (Ola Maps Autocomplete) *
+                  Drop Destination (Google Maps Autocomplete) *
                 </label>
                 <input
                   type="text"

@@ -16,7 +16,7 @@ import {
   OFFICIAL_ADMIN_PORTAL_URL,
   OFFICIAL_LOGO_URL,
   OFFICIAL_BANNER_URL,
-  OLA_MAPS_CONFIG,
+  GOOGLE_MAPS_CONFIG,
   WHATSAPP_CLOUD_CONFIG,
   RAZORPAY_DEFAULT_CONFIG,
 } from '../types/safar';
@@ -774,7 +774,7 @@ export const GatewaysAndApisModule: React.FC<GatewaysAndApisProps> = ({
     e.preventDefault();
     localStorage.setItem('safar_gateway_config', JSON.stringify(config));
     onShowToast(
-      'Saved Ola Maps API, Razorpay Payment Gateway, and Meta WhatsApp Cloud API configurations.'
+      'Saved Google Maps Platform, Cashfree Payment Gateway, and Meta WhatsApp Cloud API preferences.'
     );
   };
 
@@ -800,7 +800,7 @@ export const GatewaysAndApisModule: React.FC<GatewaysAndApisProps> = ({
             WhatsApp API Settings, Meta Templates & Payment Gateways
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            One-Click Meta WhatsApp Template Setup (`whatsapp-service` · action: CREATE_TEMPLATES), Ola Maps & Razorpay for {OFFICIAL_COMPANY_NAME}
+            One-Click Meta WhatsApp Template Setup (`whatsapp-service` · action: CREATE_TEMPLATES), Google Maps Platform &amp; Cashfree for {OFFICIAL_COMPANY_NAME}
           </p>
         </div>
 
@@ -1010,9 +1010,8 @@ export const GatewaysAndApisModule: React.FC<GatewaysAndApisProps> = ({
             </span>
           </div>
           <p className="text-xs text-[#64748B] dark:text-slate-400 leading-relaxed">
-            Cashfree credentials (<code className="font-mono">CASHFREE_APP_ID</code>,{' '}
-            <code className="font-mono">CASHFREE_SECRET_KEY</code>,{' '}
-            <code className="font-mono">CASHFREE_WEBHOOK_SECRET</code>) are stored exclusively in server environment variables and never transmitted to the browser.
+            Cashfree credentials (<code className="font-mono">CASHFREE_APP_ID</code> and{' '}
+            <code className="font-mono">CASHFREE_SECRET_KEY</code>) are stored exclusively in server environment variables. Cashfree PG automatically signs webhooks with your Client Secret (<code className="font-mono">CASHFREE_SECRET_KEY</code>), so no separate webhook secret is required.
           </p>
           <div className="p-3 rounded-lg bg-[#F5F7FB] dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 font-mono text-[11px] space-y-1 text-slate-600 dark:text-slate-300">
             <div>Verify API: /api/admin/cashfree/verify-order</div>
@@ -1020,26 +1019,26 @@ export const GatewaysAndApisModule: React.FC<GatewaysAndApisProps> = ({
           </div>
         </div>
 
-        {/* Card 2: Ola Maps API (Server-Side Proxy) */}
+        {/* Card 2: Google Maps Platform (Server-Side Proxy) */}
         <div className="bg-white dark:bg-[#111A2E] border border-[#E2E8F0] dark:border-slate-800 rounded-xl p-5 space-y-3">
           <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
             <div className="flex items-center gap-2">
               <MapPin className="w-4 h-4 text-[#0F9D91]" />
               <h2 className="text-sm font-bold text-[#172033] dark:text-slate-100 font-display">
-                2. Ola Maps API (Server Proxy)
+                2. Google Maps Platform (Server Proxy)
               </h2>
             </div>
             <span className="text-[11px] font-semibold text-[#0F9D91]">
-              Protected Proxy
+              Places New &amp; Routes
             </span>
           </div>
           <p className="text-xs text-[#64748B] dark:text-slate-400 leading-relaxed">
-            Place autocomplete calls route through the authenticated server proxy using{' '}
-            <code className="font-mono">OLA_MAPS_API_KEY</code> on the server, falling back cleanly to the verified Indian highway matrix.
+            Places API (New) autocomplete and Routes API distance calculations run through authenticated server proxies using{' '}
+            <code className="font-mono">GOOGLE_MAPS_API_KEY</code> on the server, falling back cleanly to the verified Indian highway matrix.
           </p>
           <div className="p-3 rounded-lg bg-[#F5F7FB] dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 font-mono text-[11px] space-y-1 text-slate-600 dark:text-slate-300">
-            <div>Proxy: {OLA_MAPS_CONFIG.autocompleteEndpoint}</div>
-            <div>Status: Secrets isolated from client bundle</div>
+            <div>Places: {GOOGLE_MAPS_CONFIG.autocompleteEndpoint}</div>
+            <div>Routes: {GOOGLE_MAPS_CONFIG.routeEndpoint}</div>
           </div>
         </div>
 

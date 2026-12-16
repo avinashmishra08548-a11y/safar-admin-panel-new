@@ -1090,14 +1090,21 @@ async function startServer() {
         (process.env.CASHFREE_ENV || 'PRODUCTION').toUpperCase() === 'SANDBOX'
           ? 'SANDBOX'
           : 'PRODUCTION';
+      const hasCustomWebhookSecret = Boolean(
+        (process.env.CASHFREE_WEBHOOK_SECRET || '').trim()
+      );
+      const hasClientSecret = Boolean((process.env.CASHFREE_SECRET_KEY || '').trim());
+      const webhookAuthSource = hasCustomWebhookSecret
+        ? 'CUSTOM_WEBHOOK_SECRET'
+        : hasClientSecret
+          ? 'CLIENT_SECRET'
+          : 'UNCONFIGURED';
       res.json({
         configured: Boolean(
-          (process.env.CASHFREE_APP_ID || '').trim() &&
-            (process.env.CASHFREE_SECRET_KEY || '').trim()
+          (process.env.CASHFREE_APP_ID || '').trim() && hasClientSecret
         ),
-        webhookSecretConfigured: Boolean(
-          (process.env.CASHFREE_WEBHOOK_SECRET || '').trim()
-        ),
+        webhookSecretConfigured: hasCustomWebhookSecret || hasClientSecret,
+        webhookAuthSource,
         environment: envMode,
         webhookUrlPath: '/api/webhooks/cashfree',
         transactions: store.cashfreeTransactions,
@@ -1419,17 +1426,30 @@ async function startServer() {
     (_req: AuthenticatedRequest, res: Response) => {
       pruneExpiredSessions();
       const store = getStore();
+      const hasCustomWebhookSecret = Boolean(
+        (process.env.CASHFREE_WEBHOOK_SECRET || '').trim()
+      );
+      const hasClientSecret = Boolean((process.env.CASHFREE_SECRET_KEY || '').trim());
+      const cashfreeWebhookSource = hasCustomWebhookSecret
+        ? 'CUSTOM_WEBHOOK_SECRET'
+        : hasClientSecret
+          ? 'CLIENT_SECRET'
+          : 'UNCONFIGURED';
       res.json({
         settings: store.securitySettings,
         integrations: {
           cashfreeApiConfigured: Boolean(
-            (process.env.CASHFREE_APP_ID || '').trim() &&
-              (process.env.CASHFREE_SECRET_KEY || '').trim()
+            (process.env.CASHFREE_APP_ID || '').trim() && hasClientSecret
           ),
-          cashfreeWebhookConfigured: Boolean(
-            (process.env.CASHFREE_WEBHOOK_SECRET || '').trim()
+          cashfreeWebhookConfigured: hasCustomWebhookSecret || hasClientSecret,
+          cashfreeWebhookSource,
+          googleMapsConfigured: Boolean(
+            (
+              process.env.GOOGLE_MAPS_API_KEY ||
+              process.env.VITE_GOOGLE_MAPS_API_KEY ||
+              ''
+            ).trim()
           ),
-          olaMapsConfigured: Boolean((process.env.OLA_MAPS_API_KEY || '').trim()),
           whatsappServerTokenConfigured: Boolean(
             (process.env.WHATSAPP_ACCESS_TOKEN || '').trim()
           ),
@@ -1490,33 +1510,246 @@ async function startServer() {
   );
 
   /* ============================================================================
-   * 6. SERVER-SIDE OLA MAPS PROXY (NO API KEY IN CLIENT BUNDLE)
+   * 6. SERVER-SIDE GOOGLE MAPS PLATFORM PROXY (PLACES API NEW & ROUTES API)
+   *    Secrets stay strictly on the server (no API key in client bundle, no CORS trap)
+   *    Docs:
+   *    - https://developers.google.com/maps/documentation/places/web-service/place-autocomplete?utm_campaign=gmp_mcp_codeassist_v1_aistudio
+   *    - https://developers.google.com/maps/documentation/routes/compute_route_directions?utm_campaign=gmp_mcp_codeassist_v1_aistudio
    * ========================================================================== */
   app.get(
-    '/api/admin/ola-maps/autocomplete',
+    '/api/admin/google-maps/autocomplete',
     requireAuth,
     async (req: AuthenticatedRequest, res: Response) => {
-      const input = String(req.query.input || '').trim();
-      const apiKey = (process.env.OLA_MAPS_API_KEY || '').trim();
+      const input = String(req.query.input || '').trim().slice(0, 160);
+      const sessionToken = String(req.query.sessionToken || '')
+        .trim()
+        .slice(0, 128);
+      const apiKey = (
+        process.env.GOOGLE_MAPS_API_KEY ||
+        process.env.VITE_GOOGLE_MAPS_API_KEY ||
+        ''
+      ).trim();
+
       if (!apiKey || input.length < 2) {
         res.json({ predictions: [], configured: Boolean(apiKey) });
         return;
       }
+
       try {
-        const url = `https://api.olamaps.io/places/v1/autocomplete?input=${encodeURIComponent(
-          input
-        )}&api_key=${encodeURIComponent(apiKey)}`;
-        const upstream = await fetch(url, {
-          headers: { Accept: 'application/json', 'X-Request-Id': `sic-${Date.now()}` },
-        });
+        const bodyPayload: Record<string, unknown> = {
+          input,
+          includedRegionCodes: ['in'],
+          languageCode: 'en',
+          regionCode: 'in',
+        };
+        if (sessionToken) {
+          bodyPayload.sessionToken = sessionToken;
+        }
+
+        const upstream = await fetch(
+          'https://places.googleapis.com/v1/places:autocomplete',
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Goog-Api-Key': apiKey,
+              'X-Goog-FieldMask':
+                'suggestions.placePrediction.placeId,suggestions.placePrediction.text.text,suggestions.placePrediction.structuredFormat',
+              'X-Goog-Maps-Solution-ID': 'gmp_mcp_codeassist_v1_aistudio',
+            },
+            body: JSON.stringify(bodyPayload),
+          }
+        );
+
         if (!upstream.ok) {
-          res.json({ predictions: [], configured: true });
+          res.json({
+            predictions: [],
+            configured: true,
+            upstreamStatus: upstream.status,
+          });
           return;
         }
-        const data = await upstream.json();
-        res.json(data);
+
+        const data = (await upstream.json()) as {
+          suggestions?: Array<{
+            placePrediction?: {
+              placeId?: string;
+              text?: { text?: string };
+              structuredFormat?: {
+                mainText?: { text?: string };
+                secondaryText?: { text?: string };
+              };
+            };
+          }>;
+        };
+
+        const predictions = (data.suggestions || [])
+          .filter((item) => Boolean(item.placePrediction?.placeId))
+          .slice(0, 6)
+          .map((item) => {
+            const pred = item.placePrediction!;
+            const description = pred.text?.text || input;
+            const mainText =
+              pred.structuredFormat?.mainText?.text ||
+              description.split(',')[0]?.trim() ||
+              description;
+            const secondaryText =
+              pred.structuredFormat?.secondaryText?.text ||
+              description.split(',').slice(1).join(',').trim() ||
+              'India';
+            return {
+              placeId: pred.placeId || '',
+              description,
+              mainText,
+              secondaryText,
+            };
+          });
+
+        res.json({ predictions, configured: true });
       } catch {
         res.json({ predictions: [], configured: true });
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/google-maps/route',
+    requireAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      const apiKey = (
+        process.env.GOOGLE_MAPS_API_KEY ||
+        process.env.VITE_GOOGLE_MAPS_API_KEY ||
+        ''
+      ).trim();
+
+      if (!apiKey) {
+        res.json({ configured: false, fallback: true });
+        return;
+      }
+
+      const {
+        originPlaceId,
+        destinationPlaceId,
+        originAddress,
+        destinationAddress,
+        originLatLng,
+        destinationLatLng,
+      } = (req.body || {}) as {
+        originPlaceId?: string;
+        destinationPlaceId?: string;
+        originAddress?: string;
+        destinationAddress?: string;
+        originLatLng?: { lat: number; lng: number } | null;
+        destinationLatLng?: { lat: number; lng: number } | null;
+      };
+
+      const buildWaypoint = (
+        placeId?: string,
+        latLng?: { lat: number; lng: number } | null,
+        address?: string
+      ): Record<string, unknown> | null => {
+        const cleanPlaceId = String(placeId || '').trim();
+        if (cleanPlaceId && !cleanPlaceId.startsWith('in-hub-')) {
+          return { placeId: cleanPlaceId };
+        }
+        if (
+          latLng &&
+          typeof latLng.lat === 'number' &&
+          typeof latLng.lng === 'number' &&
+          Number.isFinite(latLng.lat) &&
+          Number.isFinite(latLng.lng)
+        ) {
+          return {
+            location: {
+              latLng: {
+                latitude: latLng.lat,
+                longitude: latLng.lng,
+              },
+            },
+          };
+        }
+        const cleanAddress = String(address || '').trim();
+        if (cleanAddress.length >= 2) {
+          return { address: cleanAddress };
+        }
+        return null;
+      };
+
+      const origin = buildWaypoint(originPlaceId, originLatLng, originAddress);
+      const destination = buildWaypoint(
+        destinationPlaceId,
+        destinationLatLng,
+        destinationAddress
+      );
+
+      if (!origin || !destination) {
+        res.status(400).json({
+          configured: true,
+          fallback: true,
+          error: 'Origin and destination are required to compute route distance.',
+        });
+        return;
+      }
+
+      try {
+        const upstream = await fetch(
+          'https://routes.googleapis.com/directions/v2:computeRoutes',
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Goog-Api-Key': apiKey,
+              'X-Goog-FieldMask': 'routes.distanceMeters,routes.duration',
+              'X-Goog-Maps-Solution-ID': 'gmp_mcp_codeassist_v1_aistudio',
+            },
+            body: JSON.stringify({
+              origin,
+              destination,
+              travelMode: 'DRIVE',
+              routingPreference: 'TRAFFIC_AWARE',
+              computeAlternativeRoutes: false,
+              languageCode: 'en-IN',
+              regionCode: 'in',
+              units: 'METRIC',
+            }),
+          }
+        );
+
+        if (!upstream.ok) {
+          res.json({
+            configured: true,
+            fallback: true,
+            upstreamStatus: upstream.status,
+          });
+          return;
+        }
+
+        const data = (await upstream.json()) as {
+          routes?: Array<{
+            distanceMeters?: number;
+            duration?: string;
+          }>;
+        };
+
+        const route = data.routes?.[0];
+        if (!route || typeof route.distanceMeters !== 'number') {
+          res.json({ configured: true, fallback: true });
+          return;
+        }
+
+        const durationSec = Number(
+          String(route.duration || '0s').replace(/[^0-9.]/g, '')
+        );
+
+        res.json({
+          configured: true,
+          fallback: false,
+          distanceMeters: route.distanceMeters,
+          durationSeconds: Number.isFinite(durationSec) ? durationSec : 0,
+          source: 'Google Maps Routes API',
+        });
+      } catch {
+        res.json({ configured: true, fallback: true });
       }
     }
   );

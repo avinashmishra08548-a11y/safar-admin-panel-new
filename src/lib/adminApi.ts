@@ -126,7 +126,8 @@ export interface SecuritySettingsState {
 export interface ServerIntegrationsStatus {
   cashfreeApiConfigured: boolean;
   cashfreeWebhookConfigured: boolean;
-  olaMapsConfigured: boolean;
+  cashfreeWebhookSource?: 'CUSTOM_WEBHOOK_SECRET' | 'CLIENT_SECRET' | 'UNCONFIGURED';
+  googleMapsConfigured: boolean;
   whatsappServerTokenConfigured: boolean;
 }
 
@@ -354,6 +355,7 @@ export const adminApi = {
     apiRequest<{
       configured: boolean;
       webhookSecretConfigured: boolean;
+      webhookAuthSource?: 'CUSTOM_WEBHOOK_SECRET' | 'CLIENT_SECRET' | 'UNCONFIGURED';
       environment: 'PRODUCTION' | 'SANDBOX';
       webhookUrlPath: string;
       transactions: CashfreeTransactionRecord[];
@@ -391,10 +393,37 @@ export const adminApi = {
       body: payload,
     }),
 
-  olaMapsAutocomplete: (input: string) =>
-    apiRequest<{ predictions?: Array<Record<string, unknown>>; configured?: boolean }>(
-      `/api/admin/ola-maps/autocomplete?input=${encodeURIComponent(input)}`
-    ),
+  googleMapsAutocomplete: (input: string, sessionToken?: string) => {
+    const params = new URLSearchParams({ input });
+    if (sessionToken) params.set('sessionToken', sessionToken);
+    return apiRequest<{
+      predictions?: Array<{
+        placeId: string;
+        description: string;
+        mainText: string;
+        secondaryText: string;
+      }>;
+      configured?: boolean;
+      upstreamStatus?: number;
+    }>(`/api/admin/google-maps/autocomplete?${params.toString()}`);
+  },
+
+  googleMapsComputeRoute: (payload: {
+    originPlaceId?: string;
+    destinationPlaceId?: string;
+    originAddress?: string;
+    destinationAddress?: string;
+    originLatLng?: { lat: number; lng: number } | null;
+    destinationLatLng?: { lat: number; lng: number } | null;
+  }) =>
+    apiRequest<{
+      configured: boolean;
+      fallback?: boolean;
+      distanceMeters?: number;
+      durationSeconds?: number;
+      source?: string;
+      upstreamStatus?: number;
+    }>('/api/admin/google-maps/route', { method: 'POST', body: payload }),
 };
 
 export function maskPhoneNumber(phone: string): string {

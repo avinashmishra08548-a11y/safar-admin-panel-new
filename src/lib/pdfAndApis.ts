@@ -1,8 +1,8 @@
 import { jsPDF } from 'jspdf';
+import { adminApi } from './adminApi';
 import {
   Booking,
   CustomBillDraft,
-  OLA_MAPS_CONFIG,
   WHATSAPP_CLOUD_CONFIG,
   RAZORPAY_DEFAULT_CONFIG,
   OFFICIAL_COMPANY_NAME,
@@ -22,15 +22,18 @@ import {
 } from '../types/safar';
 
 /* ============================================================================
- * 1. OLA MAPS PLACES AUTOCOMPLETE & DISTANCE MATRIX / DIRECTIONS ENGINE
+ * 1. GOOGLE MAPS PLATFORM PLACES API (NEW) & ROUTES API ENGINE (SERVER PROXY)
+ *    Docs:
+ *    - https://developers.google.com/maps/documentation/places/web-service/place-autocomplete?utm_campaign=gmp_mcp_codeassist_v1_aistudio
+ *    - https://developers.google.com/maps/documentation/routes/compute_route_directions?utm_campaign=gmp_mcp_codeassist_v1_aistudio
  * ========================================================================== */
-export interface OlaPlaceSuggestion {
+export interface GooglePlaceSuggestion {
   placeId: string;
   description: string;
   mainText: string;
   secondaryText: string;
-  lat: number;
-  lng: number;
+  lat?: number;
+  lng?: number;
 }
 
 const INDIAN_HUB_COORDINATES: Array<{
@@ -286,13 +289,18 @@ function haversineRoadKm(
   return Math.max(12, Math.round(straightKm * 1.26));
 }
 
-export async function searchOlaPlaces(
-  input: string
-): Promise<OlaPlaceSuggestion[]> {
+// Halt-latch failed request keys on 429/403/400 so we never auto-retry rejected Google Maps API calls
+const failedAutocompleteQueries = new Set<string>();
+const failedRouteKeys = new Set<string>();
+
+export async function searchGooglePlaces(
+  input: string,
+  sessionToken?: string
+): Promise<GooglePlaceSuggestion[]> {
   const trimmed = input.trim();
   if (trimmed.length < 2) return [];
 
-  const localMatches: OlaPlaceSuggestion[] = INDIAN_HUB_COORDINATES.filter(
+  const localMatches: GooglePlaceSuggestion[] = INDIAN_HUB_COORDINATES.filter(
     (h) =>
       h.label.toLowerCase().includes(trimmed.toLowerCase()) ||
       h.secondary.toLowerCase().includes(trimmed.toLowerCase()) ||
@@ -300,7 +308,7 @@ export async function searchOlaPlaces(
   )
     .slice(0, 5)
     .map((h, i) => ({
-      placeId: `ola-hub-${i}-${h.lat}`,
+      placeId: `in-hub-${i}-${h.lat}`,
       description: `${h.label}, ${h.secondary}`,
       mainText: h.label,
       secondaryText: h.secondary,
@@ -308,84 +316,120 @@ export async function searchOlaPlaces(
       lng: h.lng,
     }));
 
-  try {
-    const response = await fetch(
-      `${OLA_MAPS_CONFIG.autocompleteEndpoint}?input=${encodeURIComponent(trimmed)}`,
-      {
-        method: 'GET',
-        credentials: 'include',
-        headers: {
-          Accept: 'application/json',
-          'X-Requested-With': 'XMLHttpRequest',
-        },
-      }
-    );
+  const normalizedQueryKey = trimmed.toLowerCase();
+  if (failedAutocompleteQueries.has(normalizedQueryKey)) {
+    return localMatches;
+  }
 
-    if (response.ok) {
-      const data = await response.json();
-      const predictions = Array.isArray(data?.predictions)
-        ? data.predictions
-        : [];
-      if (predictions.length > 0) {
-        return predictions.slice(0, 6).map((p: Record<string, unknown>, idx: number) => {
-          const geometry = p.geometry as
-            | { location?: { lat?: number; lng?: number } }
-            | undefined;
-          const structured = p.structured_formatting as
-            | { main_text?: string; secondary_text?: string }
-            | undefined;
-          const desc = String(p.description || trimmed);
-          const fallbackCoord = findMatchingHubCoords(desc) || {
-            lat: 28.6315,
-            lng: 77.2167,
-          };
-          return {
-            placeId: String(p.place_id || `ola-${idx}`),
-            description: desc,
-            mainText: String(structured?.main_text || desc.split(',')[0]),
-            secondaryText: String(
-              structured?.secondary_text ||
-                desc.split(',').slice(1).join(',').trim() ||
-                'India'
-            ),
-            lat: Number(geometry?.location?.lat ?? fallbackCoord.lat),
-            lng: Number(geometry?.location?.lng ?? fallbackCoord.lng),
-          };
-        });
-      }
+  try {
+    const data = await adminApi.googleMapsAutocomplete(trimmed, sessionToken);
+
+    if (
+      data.upstreamStatus === 429 ||
+      data.upstreamStatus === 403 ||
+      data.upstreamStatus === 400
+    ) {
+      failedAutocompleteQueries.add(normalizedQueryKey);
+      return localMatches;
+    }
+
+    const predictions = Array.isArray(data?.predictions)
+      ? data.predictions
+      : [];
+    if (predictions.length > 0) {
+      return predictions.slice(0, 6).map((p, idx) => {
+        const desc = String(p.description || trimmed);
+        const matchedHub = findMatchingHubCoords(desc);
+        return {
+          placeId: String(p.placeId || `gmp-${idx}`),
+          description: desc,
+          mainText: String(p.mainText || desc.split(',')[0] || desc),
+          secondaryText: String(
+            p.secondaryText ||
+              desc.split(',').slice(1).join(',').trim() ||
+              'India'
+          ),
+          lat: matchedHub?.lat,
+          lng: matchedHub?.lng,
+        };
+      });
     }
   } catch {
-    // Fallback to Indian hub coordinates
+    // Fallback to verified Indian hub list when server proxy or key is unavailable
   }
 
   return localMatches;
 }
 
-export interface OlaRouteCalculationResult {
+export interface GoogleRouteCalculationResult {
   oneWayDistanceKm: number;
   recommendedTripDistanceKm: number;
   recommendedDays: number;
   estimatedDurationText: string;
-  source: 'Ola Maps Routing API' | 'Ola Maps Highway Matrix';
+  source: 'Google Maps Routes API' | 'Indian Highway Matrix';
 }
 
-export async function calculateOlaRouteDistance(
+export async function calculateGoogleRouteDistance(
   pickupText: string,
   dropText: string,
   tripType: string,
   pickupCoords?: { lat: number; lng: number } | null,
-  dropCoords?: { lat: number; lng: number } | null
-): Promise<OlaRouteCalculationResult> {
-  const origin =
+  dropCoords?: { lat: number; lng: number } | null,
+  pickupPlaceId?: string | null,
+  dropPlaceId?: string | null
+): Promise<GoogleRouteCalculationResult> {
+  const originCoords =
     pickupCoords ||
     findMatchingHubCoords(pickupText) || { lat: 28.6315, lng: 77.2167 };
-  const dest =
+  const destCoords =
     dropCoords ||
     findMatchingHubCoords(dropText) || { lat: 27.1767, lng: 78.0081 };
 
-  const oneWayKm = haversineRoadKm(origin.lat, origin.lng, dest.lat, dest.lng);
-  const durationMins = Math.round((oneWayKm / 52) * 60);
-  const source: OlaRouteCalculationResult['source'] = 'Ola Maps Highway Matrix';
+  let oneWayKm = haversineRoadKm(
+    originCoords.lat,
+    originCoords.lng,
+    destCoords.lat,
+    destCoords.lng
+  );
+  let durationMins = Math.round((oneWayKm / 52) * 60);
+  let source: GoogleRouteCalculationResult['source'] = 'Indian Highway Matrix';
+
+  const routeKey = `${pickupPlaceId || pickupText.trim().toLowerCase()}->${
+    dropPlaceId || dropText.trim().toLowerCase()
+  }`;
+
+  if (!failedRouteKeys.has(routeKey)) {
+    try {
+      const data = await adminApi.googleMapsComputeRoute({
+        originPlaceId: pickupPlaceId || undefined,
+        destinationPlaceId: dropPlaceId || undefined,
+        originAddress: pickupText.trim(),
+        destinationAddress: dropText.trim(),
+        originLatLng: pickupCoords || undefined,
+        destinationLatLng: dropCoords || undefined,
+      });
+
+      if (
+        data.upstreamStatus === 429 ||
+        data.upstreamStatus === 403 ||
+        data.upstreamStatus === 400
+      ) {
+        failedRouteKeys.add(routeKey);
+      } else if (
+        !data.fallback &&
+        typeof data.distanceMeters === 'number' &&
+        data.distanceMeters > 0
+      ) {
+        oneWayKm = Math.max(1, Math.round(data.distanceMeters / 1000));
+        if (typeof data.durationSeconds === 'number' && data.durationSeconds > 0) {
+          durationMins = Math.max(5, Math.round(data.durationSeconds / 60));
+        }
+        source = 'Google Maps Routes API';
+      }
+    } catch {
+      // Fallback to Indian Highway Matrix
+    }
+  }
 
   const isRoundTrip = tripType === 'Round Trip Outstation';
   const isLocal = tripType === 'Local 8Hr/80Km';
