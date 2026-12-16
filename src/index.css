@@ -3,27 +3,39 @@
 
 @layer base {
   :root {
-    --font-display: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-    --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    --font-display: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
-    --safar-bg-start: #F8FAFC;
-    --safar-bg-end: #F1F5F9;
-    --safar-card-bg: #FFFFFF;
-    --safar-border-silver: #E2E8F0;
-    --safar-text-primary: #0F172A;
-    --safar-text-muted: #64748B;
+
+    --safar-navy: #142B4A;
+    --safar-royal: #2463EB;
+    --safar-teal: #0F9D91;
+    --safar-bg: #F5F7FB;
+    --safar-surface: #FFFFFF;
+    --safar-border: #E2E8F0;
+    --safar-text: #172033;
+    --safar-muted: #64748B;
+  }
+
+  .dark {
+    --safar-bg: #0B1220;
+    --safar-surface: #111A2E;
+    --safar-border: #1E293B;
+    --safar-text: #F1F5F9;
+    --safar-muted: #94A3B8;
   }
 
   body {
     font-family: var(--font-sans);
     letter-spacing: -0.01em;
-    color: #0F172A;
-    background: #F8FAFC;
+    color: var(--safar-text);
+    background-color: var(--safar-bg);
   }
 
   h1, h2, h3, .font-display {
     font-family: var(--font-display);
     letter-spacing: -0.02em;
+    text-wrap: balance;
   }
 
   .font-mono, .tabular-nums {
@@ -32,65 +44,44 @@
   }
 }
 
-/* Crisp Pure White Cards with Clean Slate Borders & Subtle Shadow */
-.safar-glass-card {
-  background: #FFFFFF;
-  border: 1px solid #E2E8F0;
-  border-radius: 16px;
-  box-shadow:
-    0 4px 16px -4px rgba(15, 23, 42, 0.06),
-    0 2px 6px -1px rgba(15, 23, 42, 0.03);
+/* Single-elevation Enterprise Surface Card */
+.safar-glass-card,
+.safar-card {
+  background-color: var(--safar-surface);
+  border: 1px solid var(--safar-border);
+  border-radius: 12px;
+  box-shadow: 0 1px 2px rgba(20, 43, 74, 0.04);
 }
 
-.dark .safar-glass-card {
-  background: rgba(15, 23, 42, 0.95);
-  border-color: rgba(51, 65, 85, 0.8);
-  box-shadow: 0 10px 24px -8px rgba(0, 0, 0, 0.4);
-}
-
-/* Smooth Stat Card Hover Lift */
 .safar-stat-lift {
   transition:
-    transform 200ms cubic-bezier(0.16, 1, 0.3, 1),
-    box-shadow 200ms cubic-bezier(0.16, 1, 0.3, 1),
-    border-color 200ms cubic-bezier(0.16, 1, 0.3, 1);
-  will-change: transform;
+    transform 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 160ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .safar-stat-lift:hover {
-  transform: translate3d(0, -2px, 0);
+  transform: translate3d(0, -1px, 0);
   border-color: #CBD5E1;
-  box-shadow:
-    0 12px 24px -8px rgba(15, 23, 42, 0.1),
-    0 4px 10px -2px rgba(15, 23, 42, 0.05);
+  box-shadow: 0 6px 16px -6px rgba(20, 43, 74, 0.09);
 }
 
-/* Silky Sliding Sidebar Tab Indicator */
+.dark .safar-stat-lift:hover {
+  border-color: #334155;
+  box-shadow: 0 6px 16px -6px rgba(0, 0, 0, 0.45);
+}
+
 .safar-sidebar-btn {
   position: relative;
-  overflow: hidden;
   transition:
-    transform 180ms cubic-bezier(0.16, 1, 0.3, 1),
-    background-color 180ms cubic-bezier(0.16, 1, 0.3, 1),
-    color 180ms cubic-bezier(0.16, 1, 0.3, 1),
-    box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1);
+    background-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    color 150ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-.safar-sidebar-btn:hover {
-  transform: translate3d(2px, 0, 0);
-}
-
-.safar-sidebar-indicator {
-  transition:
-    transform 240ms cubic-bezier(0.16, 1, 0.3, 1),
-    opacity 200ms cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-/* Gentle Fade-Slide Transitions for Modals & Drawers */
 @keyframes safarModalFadeSlide {
   0% {
     opacity: 0;
-    transform: translate3d(0, 14px, 0) scale(0.985);
+    transform: translate3d(0, 10px, 0) scale(0.99);
   }
   100% {
     opacity: 1;
@@ -101,7 +92,7 @@
 @keyframes safarDrawerSlideIn {
   0% {
     opacity: 0;
-    transform: translate3d(24px, 0, 0);
+    transform: translate3d(20px, 0, 0);
   }
   100% {
     opacity: 1;
@@ -110,148 +101,19 @@
 }
 
 .safar-modal-content {
-  animation: safarModalFadeSlide 240ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
-  will-change: transform, opacity;
+  animation: safarModalFadeSlide 180ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 .safar-drawer-content {
-  animation: safarDrawerSlideIn 260ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
-  will-change: transform, opacity;
-}
-
-/* Subtle Pulsing Rings for Live Trip, Online Driver & New Booking Badges */
-@keyframes safarPulseRing {
-  0% {
-    transform: scale(0.92);
-    opacity: 0.75;
-  }
-  70% {
-    transform: scale(1.95);
-    opacity: 0;
-  }
-  100% {
-    transform: scale(1.95);
-    opacity: 0;
-  }
-}
-
-.safar-pulse-ring {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.safar-pulse-ring::before {
-  content: '';
-  position: absolute;
-  inset: -2px;
-  border-radius: 9999px;
-  background-color: currentColor;
-  animation: safarPulseRing 2.2s cubic-bezier(0.16, 1, 0.3, 1) infinite;
-}
-
-/* Animated Highway Route Lines & Cab Motion Accents */
-@keyframes safarHighwayFlow {
-  0% {
-    stroke-dashoffset: 64;
-  }
-  100% {
-    stroke-dashoffset: 0;
-  }
-}
-
-@keyframes safarRoadLineSlide {
-  0% {
-    transform: translate3d(-24px, 0, 0);
-  }
-  100% {
-    transform: translate3d(0px, 0, 0);
-  }
-}
-
-@keyframes safarCabCruise {
-  0%, 100% {
-    transform: translate3d(0px, 0px, 0);
-  }
-  50% {
-    transform: translate3d(10px, -1.5px, 0);
-  }
-}
-
-@keyframes safarCabGlideA {
-  0%, 100% {
-    transform: translate3d(0px, 0px, 0);
-  }
-  50% {
-    transform: translate3d(18px, -6px, 0);
-  }
-}
-
-@keyframes safarCabGlideB {
-  0%, 100% {
-    transform: translate3d(0px, 0px, 0);
-  }
-  50% {
-    transform: translate3d(-16px, 5px, 0);
-  }
-}
-
-@keyframes safarCabGlideC {
-  0%, 100% {
-    transform: translate3d(0px, 0px, 0);
-  }
-  50% {
-    transform: translate3d(14px, 7px, 0);
-  }
-}
-
-.safar-highway-path {
-  stroke-dasharray: 8 8;
-  animation: safarHighwayFlow 3.2s linear infinite;
-}
-
-.safar-road-track {
-  background-image: repeating-linear-gradient(
-    90deg,
-    #334155 0px,
-    #334155 10px,
-    transparent 10px,
-    transparent 20px
-  );
-  animation: safarRoadLineSlide 1.8s linear infinite;
-  will-change: transform;
-}
-
-.safar-cab-cruise {
-  animation: safarCabCruise 3.4s ease-in-out infinite;
-  will-change: transform;
-}
-
-.safar-cab-glide-a {
-  animation: safarCabGlideA 6s ease-in-out infinite;
-  will-change: transform;
-}
-
-.safar-cab-glide-b {
-  animation: safarCabGlideB 7.2s ease-in-out infinite;
-  will-change: transform;
-}
-
-.safar-cab-glide-c {
-  animation: safarCabGlideC 5.6s ease-in-out infinite;
-  will-change: transform;
+  animation: safarDrawerSlideIn 200ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .safar-highway-path,
-  .safar-road-track,
-  .safar-cab-cruise,
-  .safar-cab-glide-a,
-  .safar-cab-glide-b,
-  .safar-cab-glide-c,
-  .safar-pulse-ring::before {
+  .safar-modal-content,
+  .safar-drawer-content,
+  .safar-stat-lift {
     animation: none !important;
+    transition: none !important;
   }
 }
 
@@ -271,6 +133,6 @@
     box-shadow: none !important;
     border: none !important;
     background: #ffffff !important;
-    color: #0f172a !important;
+    color: #172033 !important;
   }
 }

@@ -287,31 +287,36 @@ export const OFFICIAL_TAGLINE = 'Your Journey, Our Priority';
 export const ANDROID_PACKAGE_NAME = 'com.safarindiacabs.app';
 
 /* ============================================================================
- * OLA MAPS, RAZORPAY & META WHATSAPP CLOUD API CONFIG
+ * OLA MAPS, CASHFREE & META WHATSAPP SERVER-MANAGED CONFIG REFERENCES
+ * Secrets are strictly loaded on the server / Supabase Edge Functions — never in browser bundles.
  * ========================================================================== */
 export const OLA_MAPS_CONFIG = {
-  apiKey: 'TSHtH9B6FJ9B5U1NyR0Q1YZ7oZyxna55QwWZc3oR',
-  clientId: '3d6c8822-79bd-4f31-accb-bc8229b1b391',
-  clientSecret: 'e3ba8458aaab47778880e6f127ea8386',
-  autocompleteEndpoint: 'https://api.olamaps.io/places/v1/autocomplete',
-  detailsEndpoint: 'https://api.olamaps.io/places/v1/details',
-  directionsEndpoint: 'https://api.olamaps.io/routing/v1/directions',
-  distanceMatrixEndpoint: 'https://api.olamaps.io/routing/v1/distanceMatrix',
+  apiKey: '',
+  clientId: '',
+  clientSecret: '',
+  autocompleteEndpoint: '/api/admin/ola-maps/autocomplete',
+  detailsEndpoint: '/api/admin/ola-maps/details',
+  directionsEndpoint: '/api/admin/ola-maps/directions',
+  distanceMatrixEndpoint: '/api/admin/ola-maps/distance-matrix',
 } as const;
 
 export const WHATSAPP_CLOUD_CONFIG = {
-  phoneNumberId: '902764639583293',
-  wabaId: '837811205522579',
-  accessToken:
-    'EAAQJwftBnh4BSwB6NchrSSk726GnyhBhQ7KsRCdJjYD5ZBM9SzymkFEypXNws84BpndbNVe3VpY48pDjjXZBZAdKbPboZBXlf8nzHhemNmvWNlwStfkcGSFfMTpPTExnhZAalcnx36ZBqXRhJeZBJo1NoJtjXhdZBo1zTJjywIOp6XKyW8poIxwlc5syie5J2qvubAZDZD',
-  endpoint: 'https://graph.facebook.com/v20.0/902764639583293/messages',
+  phoneNumberId: '',
+  wabaId: '',
+  accessToken: '',
+  endpoint: '',
   adminWhatsappNumber: '919570571516',
 } as const;
 
+export const CASHFREE_DEFAULT_CONFIG = {
+  verifyOrderEndpoint: '/api/admin/cashfree/verify-order',
+  webhookEndpoint: '/api/webhooks/cashfree',
+} as const;
+
 export const RAZORPAY_DEFAULT_CONFIG = {
-  keyId: 'rzp_test_1DP5mmOlF5G5ag',
-  createOrderEndpoint: '/api/create-order',
-  verifyPaymentEndpoint: '/api/verify-payment',
+  keyId: '',
+  createOrderEndpoint: '/api/admin/cashfree/status',
+  verifyPaymentEndpoint: '/api/admin/cashfree/verify-order',
 } as const;
 
 export interface CustomBillDraft {
@@ -398,26 +403,26 @@ export interface AppReleaseInfo {
 }
 
 export const DEFAULT_GATEWAY_CONFIG: GatewayConfig = {
-  razorpayEnabled: true,
-  razorpayMode: 'Test',
-  razorpayKeyId: RAZORPAY_DEFAULT_CONFIG.keyId,
-  razorpayWebhookSecret: 'whsec_safarindiacabs_live_2026',
+  razorpayEnabled: false,
+  razorpayMode: 'Live',
+  razorpayKeyId: '',
+  razorpayWebhookSecret: '',
   autoSplitAdvance20Pct: true,
   upiIntentEnabled: true,
   merchantUpiId: 'safarindiacabs@icici',
   olaMapsEnabled: true,
-  olaMapsApiKey: OLA_MAPS_CONFIG.apiKey,
-  olaMapsClientId: OLA_MAPS_CONFIG.clientId,
+  olaMapsApiKey: '',
+  olaMapsClientId: '',
   smsGatewayProvider: 'MSG91',
   smsEnabled: true,
   smsSenderId: 'SAFRCB',
-  smsDltEntityId: '1201168492018472910',
-  smsBookingTemplateId: '1207168940182940122',
+  smsDltEntityId: '',
+  smsBookingTemplateId: '',
   whatsappApiEnabled: true,
   whatsappBusinessPhone: OFFICIAL_HELPLINE,
-  whatsappPhoneNumberId: WHATSAPP_CLOUD_CONFIG.phoneNumberId,
-  whatsappWabaId: WHATSAPP_CLOUD_CONFIG.wabaId,
-  whatsappAccessToken: WHATSAPP_CLOUD_CONFIG.accessToken,
+  whatsappPhoneNumberId: '',
+  whatsappWabaId: '',
+  whatsappAccessToken: '',
   autoWhatsappOnDriverAssign: true,
 };
 
@@ -432,12 +437,11 @@ export const DEFAULT_APP_RELEASE_INFO: AppReleaseInfo = {
   apkSizeMb: '24.8 MB',
   lastBuildDate: '2026-11-02 11:50 IST',
   keystoreAlias: 'safarindiacabs-release-key',
-  sha1Fingerprint: '5E:8F:16:06:2E:A3:CD:2C:4A:0D:54:78:76:BA:A6:F3:8C:AB:F6:25',
-  sha256Fingerprint:
-    'FA:C6:17:45:DC:09:03:78:6F:B9:ED:E6:2A:96:2B:39:9F:73:48:F0:BB:6F:89:9B:83:32:66:75:91:03:3B:9C',
+  sha1Fingerprint: 'Configured on Play Console',
+  sha256Fingerprint: 'Configured on Play Console',
   playStoreTrack: 'Production (Full Rollout)',
   adminPinEnabled: false,
-  adminSecurityPin: '2026',
+  adminSecurityPin: '',
 };
 
 export function formatINR(amount: number): string {

@@ -3,14 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useMemo } from 'react';
-import {
-  onAuthStateChanged,
-  signOut,
-  sendEmailVerification,
-  User,
-} from 'firebase/auth';
-import { auth } from './lib/firebase';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   Booking,
   BookingStatus,
@@ -24,7 +17,6 @@ import {
   BLUEPRINT_CONSTRAINTS,
   OFFICIAL_GSTIN,
   OFFICIAL_LOGO_URL,
-  DEFAULT_APP_RELEASE_INFO,
   sanitizeString,
   clampNumber,
   formatINR,
@@ -33,6 +25,16 @@ import {
   normalizeIncomingBooking,
   sortBookingsNewestFirst,
 } from './types/safar';
+import {
+  adminApi,
+  AdminProfile,
+  ActiveSessionInfo,
+  AdminNotification,
+  CashfreeTransactionRecord,
+  FareChangeHistoryEntry,
+  Permission,
+  maskPhoneNumber,
+} from './lib/adminApi';
 import { LoginScreen } from './components/LoginScreen';
 import { AssignDriverModal } from './components/AssignDriverModal';
 import { GstInvoiceModal } from './components/GstInvoiceModal';
@@ -47,13 +49,23 @@ import {
   SecurityAndApkModule,
 } from './components/CustomersGatewaysApkModules';
 import {
-  ExecutiveDashboardOverview,
   BookingDetailAndWorkflowModal,
   VehicleFleetManagementModule,
   SupportAndComplaintsModule,
   WebsiteAppCmsAndNotificationsModule,
   BusinessReportsAndAnalyticsModule,
 } from './components/EnterpriseOperationsModules';
+import { EnterpriseOverviewDashboard } from './components/EnterpriseOverviewDashboard';
+import {
+  ForcePasswordChangeModal,
+  CashfreePaymentsModule,
+  AdminUsersAndRolesModule,
+  SecurityAuditLogsModule,
+  NotificationsCenterModule,
+  EnterpriseSettingsModule,
+  SensitiveActionConfirmModal,
+  FareChangeHistoryPanel,
+} from './components/EnterpriseSecurityCashfreeModules';
 import { BookingIdFirestoreSearchBar } from './components/BookingIdFirestoreSearchBar';
 import {
   BOOKING_BROADCAST_CHANNEL,
@@ -66,7 +78,6 @@ import {
   invokeCreateWhatsAppTemplates,
   normalizeBookingIdInput,
   persistBookingToFirestore,
-  persistBookingToSupabase,
   subscribeToRealtimeCustomerBookings,
 } from './lib/bookingSyncService';
 import {
@@ -85,7 +96,6 @@ import {
   Calculator,
   XCircle,
   AlertTriangle,
-  Database,
   Save,
   Users,
   ShieldCheck,
@@ -95,7 +105,6 @@ import {
   Stamp,
   MessageSquare,
   Globe,
-  Lock,
   Package,
   MapPin,
   Phone,
@@ -104,13 +113,25 @@ import {
   Headphones,
   Megaphone,
   ClipboardList,
+  Menu,
+  X,
+  ChevronLeft,
+  ChevronRight,
+  Bell,
+  CreditCard,
+  Activity,
+  Settings,
+  UserCog,
+  Navigation,
 } from 'lucide-react';
 
 type ActiveModule =
   | 'overview-dashboard'
   | 'control-room'
+  | 'live-rides'
   | 'abandoned-searches'
   | 'bill-generator'
+  | 'cashfree-payments'
   | 'customers'
   | 'tariff-engine'
   | 'driver-fleet'
@@ -119,6 +140,10 @@ type ActiveModule =
   | 'cms-portal'
   | 'reports-analytics'
   | 'gateways-apis'
+  | 'notifications'
+  | 'admin-users'
+  | 'security-logs'
+  | 'settings'
   | 'security-apk'
   | 'billing-logs';
 
@@ -276,85 +301,36 @@ function loadInitialSupportTickets(): SupportTicket[] {
 }
 
 /**
- * Smooth number count-up component using cubic-out easing for KPI metrics
- */
-function AnimatedMetricValue({
-  value,
-  isCurrency = false,
-  suffix = '',
-}: {
-  value: number;
-  isCurrency?: boolean;
-  suffix?: string;
-}) {
-  const [displayVal, setDisplayVal] = useState<number>(value);
-
-  useEffect(() => {
-    let startVal = displayVal;
-    const targetVal = Number(value) || 0;
-    if (startVal === targetVal) return;
-
-    const duration = 520;
-    const startTime = performance.now();
-    let rafId = 0;
-
-    const tick = (now: number) => {
-      const elapsed = now - startTime;
-      const progress = Math.min(1, elapsed / duration);
-      const eased = 1 - Math.pow(1 - progress, 3);
-      const next = Math.round(startVal + (targetVal - startVal) * eased);
-      setDisplayVal(next);
-      if (progress < 1) {
-        rafId = requestAnimationFrame(tick);
-      } else {
-        startVal = targetVal;
-      }
-    };
-
-    rafId = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(rafId);
-  }, [value]);
-
-  return (
-    <span>
-      {isCurrency ? formatINR(displayVal) : displayVal}
-      {suffix}
-    </span>
-  );
-}
-
-/**
  * Bookings and real-time operations are backed by Supabase (`public.bookings` & `public.ride_searches`).
  */
 
 function AdminDashboard() {
-  const [user, setUser] = useState<User | null>(null);
-  const [directOperatorEmail, setDirectOperatorEmail] = useState<string | null>(
-    () =>
-      localStorage.getItem('safar_direct_operator_email') ||
-      'avinashmishra08548@gmail.com'
-  );
-  const [authReady, setAuthReady] = useState(true);
+  // Server-Side Authenticated Owner/Admin Session State (HttpOnly Cookie + Memory CSRF)
+  const [currentAdmin, setCurrentAdmin] = useState<AdminProfile | null>(null);
+  const [activeSessions, setActiveSessions] = useState<ActiveSessionInfo[]>([]);
+  const [authReady, setAuthReady] = useState(false);
   const [activeModule, setActiveModule] =
-    useState<ActiveModule>('control-room');
+    useState<ActiveModule>('overview-dashboard');
 
-  // Admin PIN Lock State
-  const [pinLocked, setPinLocked] = useState<boolean>(() => {
-    try {
-      const saved = localStorage.getItem('safar_app_release_info');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        return Boolean(parsed.adminPinEnabled);
-      }
-    } catch {
-      // ignore
-    }
-    return false;
-  });
-  const [pinInput, setPinInput] = useState('');
-  const [pinError, setPinError] = useState<string | null>(null);
+  // Enterprise Collapsible Sidebar & Mobile Drawer State
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
 
-  // Dual-Theme (Premium Light + Silver Default / Dark Mode Optional) State
+  // Server-Backed Enterprise Operations Data
+  const [notifications, setNotifications] = useState<AdminNotification[]>([]);
+  const [cashfreeTransactions, setCashfreeTransactions] = useState<
+    CashfreeTransactionRecord[]
+  >([]);
+  const [fareHistory, setFareHistory] = useState<FareChangeHistoryEntry[]>([]);
+  const [pendingConfirmAction, setPendingConfirmAction] = useState<{
+    title: string;
+    description: string;
+    confirmLabel: string;
+    danger?: boolean;
+    onConfirm: () => Promise<void> | void;
+  } | null>(null);
+
+  // Dual-Theme (Enterprise Light Default / Dark Mode Optional)
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     return localStorage.getItem('safar_admin_theme_v2') === 'dark';
   });
@@ -364,30 +340,8 @@ function AdminDashboard() {
     localStorage.setItem('safar_admin_theme_v2', darkMode ? 'dark' : 'light');
   }, [darkMode]);
 
-  // Real-Time Operational State — Fresh start with 0 old bookings
+  // Real-Time Operational State
   const [bookings, setBookings] = useState<Booking[]>(loadInitialBookings);
-  const [liveIstTime, setLiveIstTime] = useState<string>(() =>
-    new Date().toLocaleTimeString('en-IN', {
-      timeZone: 'Asia/Kolkata',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-    })
-  );
-
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      setLiveIstTime(
-        new Date().toLocaleTimeString('en-IN', {
-          timeZone: 'Asia/Kolkata',
-          hour: '2-digit',
-          minute: '2-digit',
-          second: '2-digit',
-        })
-      );
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, []);
   const [tariffs, setTariffs] = useState<TariffPlan[]>(loadInitialTariffs);
   const [drivers, setDrivers] = useState<FleetDriver[]>(loadInitialDrivers);
   const [vehicles, setVehicles] = useState<FleetVehicle[]>(loadInitialVehicles);
@@ -415,13 +369,16 @@ function AdminDashboard() {
       collectionCounts: {},
     });
 
-  // Control Room Filters (Status + Trip Category + Date + Search)
+  // Control Room Filters (Status + Trip Category + Payment Status + Date + Search)
   const [searchQuery, setSearchQuery] = useState('');
   const [pickupDateFilter, setPickupDateFilter] = useState('');
   const [statusFilter, setStatusFilter] =
     useState<DispatchStatusFilter>('All');
   const [categoryFilter, setCategoryFilter] =
     useState<TripCategoryFilter>('All');
+  const [paymentStatusFilter, setPaymentStatusFilter] = useState<
+    'All' | 'Advance Paid' | 'Full Paid' | 'Pending Balance'
+  >('All');
 
   // Driver & Fleet Filters
   const [driverSearchQuery, setDriverSearchQuery] = useState('');
@@ -504,20 +461,71 @@ function AdminDashboard() {
     }, 4000);
   };
 
-  const isFirebaseVerifiedSession = Boolean(user && user.emailVerified);
+  const hasPerm = useCallback(
+    (perm: Permission): boolean => {
+      if (!currentAdmin) return false;
+      return currentAdmin.permissions.includes(perm);
+    },
+    [currentAdmin]
+  );
 
-  // Auth listener
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (currentUser) => {
-      setUser(currentUser);
+  const refreshServerSession = useCallback(async () => {
+    try {
+      const me = await adminApi.getMe();
+      setCurrentAdmin(me.admin);
+      setActiveSessions(me.activeSessions || []);
+    } catch {
+      setCurrentAdmin(null);
+      setActiveSessions([]);
+    } finally {
       setAuthReady(true);
-    });
-    return () => unsub();
+    }
   }, []);
 
-  // Real-time Firestore listeners (attaches for both Firebase Auth & Direct Operator Console sessions, across both named and default DBs and all customer booking collections)
+  const refreshAdminServerModules = useCallback(
+    async (admin: AdminProfile) => {
+      if (admin.mustChangePassword) return;
+      try {
+        const notifRes = await adminApi.getNotifications();
+        setNotifications(notifRes.notifications || []);
+      } catch {
+        // ignore if unauthorized
+      }
+      if (admin.permissions.includes('payments:read')) {
+        try {
+          const cfRes = await adminApi.getCashfreeStatus();
+          setCashfreeTransactions(cfRes.transactions || []);
+        } catch {
+          // ignore
+        }
+      }
+      if (admin.permissions.includes('fares:read')) {
+        try {
+          const fareRes = await adminApi.getFareHistory();
+          setFareHistory(fareRes.history || []);
+        } catch {
+          // ignore
+        }
+      }
+    },
+    []
+  );
+
+  // Verify existing server-side HttpOnly session on mount
   useEffect(() => {
-    if (!authReady || (!user && !directOperatorEmail)) {
+    void refreshServerSession();
+  }, [refreshServerSession]);
+
+  // Load server-backed notifications, Cashfree transactions, and fare change logs once authenticated
+  useEffect(() => {
+    if (currentAdmin && !currentAdmin.mustChangePassword) {
+      void refreshAdminServerModules(currentAdmin);
+    }
+  }, [currentAdmin, refreshAdminServerModules]);
+
+  // Real-time Supabase customer bookings listener (only when authenticated & password rotation complete)
+  useEffect(() => {
+    if (!authReady || !currentAdmin || currentAdmin.mustChangePassword) {
       setDataLoading(false);
       return;
     }
@@ -543,7 +551,6 @@ function AdminDashboard() {
         setBookings((prev) => {
           const byId = new Map<string, Booking>();
 
-          // 1. Retain existing local real bookings unless explicitly deleted or initial fresh sync returned empty
           if (!(isInitialLoad && cloudBookings.length === 0)) {
             prev.forEach((b) => {
               if (
@@ -557,7 +564,6 @@ function AdminDashboard() {
             });
           }
 
-          // 2. Apply all live cloud bookings
           cloudBookings.forEach((b) => {
             if (b && b.bookingId && !isSampleDemoBooking(b)) {
               byId.set(b.bookingId, b);
@@ -578,7 +584,6 @@ function AdminDashboard() {
 
         setDataLoading(false);
 
-        // 3. When a new booking arrives in real time after initial load, surface it immediately without manual refresh
         if (!isInitialLoad && addedBookings.length > 0) {
           const latest = addedBookings[0];
           setStatusFilter((prevStatus) =>
@@ -601,7 +606,7 @@ function AdminDashboard() {
     return () => {
       unsubRealtimeBookings();
     };
-  }, [authReady, user, isFirebaseVerifiedSession, directOperatorEmail]);
+  }, [authReady, currentAdmin]);
 
   // Cross-tab & customer portal real-time booking sync listener (Storage + BroadcastChannel)
   useEffect(() => {
@@ -685,8 +690,8 @@ function AdminDashboard() {
     }
   };
 
-  // Wipe all bookings from Supabase & local storage for a 100% fresh start
-  const handleClearAllBookingsFreshStart = async () => {
+  // Wipe all bookings from Supabase & local storage (requires Owner confirmation)
+  const executeClearAllBookingsFreshStart = async () => {
     setSeedingData(true);
     try {
       await clearAllBookingsFreshStart();
@@ -696,22 +701,64 @@ function AdminDashboard() {
       setPickupDateFilter('');
       setStatusFilter('All');
       setCategoryFilter('All');
+      setPaymentStatusFilter('All');
+      void adminApi.logAuditEvent({
+        action: 'BOOKINGS_BULK_CLEARED',
+        category: 'BOOKING',
+        recordRef: 'ALL_BOOKINGS',
+        details: 'Cleared all booking records from Control Room & Supabase.',
+      });
       showToast(
-        'All old bookings cleared from Admin Console & Supabase. Ready for fresh live customer bookings (+91 9570571516)!'
+        'All old bookings cleared from Admin Console & Supabase. Ready for fresh live customer bookings.'
       );
     } finally {
       setSeedingData(false);
     }
   };
 
-  // Delete a booking record from Control Room & Supabase
-  const handleDeleteBooking = async (bookingId: string) => {
+  const handleClearAllBookingsFreshStart = () => {
+    if (!hasPerm('bookings:cancel')) {
+      showToast('Your role does not have permission to clear bookings.');
+      return;
+    }
+    setPendingConfirmAction({
+      title: 'Clear All Bookings?',
+      description:
+        'This removes all current booking rows from the admin view and Supabase bookings table. Use only for a deliberate fresh start.',
+      confirmLabel: 'Confirm Clear All',
+      danger: true,
+      onConfirm: executeClearAllBookingsFreshStart,
+    });
+  };
+
+  // Delete a booking record (with confirmation modal + audit trail)
+  const executeDeleteBooking = async (bookingId: string) => {
     const updatedList = bookings.filter((b) => b.bookingId !== bookingId);
     setBookings(updatedList);
     localStorage.setItem('safar_local_bookings', JSON.stringify(updatedList));
+    void adminApi.logAuditEvent({
+      action: 'BOOKING_DELETED',
+      category: 'BOOKING',
+      recordRef: bookingId,
+      details: `Deleted booking ${bookingId} from Control Room & Supabase.`,
+    });
     showToast(`Removed booking ${bookingId} from Control Room & Supabase.`);
 
     await deleteBookingFromSupabase(bookingId);
+  };
+
+  const handleDeleteBooking = (bookingId: string) => {
+    if (!hasPerm('bookings:cancel')) {
+      showToast('Your role does not have permission to delete bookings.');
+      return;
+    }
+    setPendingConfirmAction({
+      title: `Delete Booking ${bookingId}?`,
+      description: `Permanently delete booking ${bookingId} from the Admin Control Room and Supabase. This action is recorded in the audit log.`,
+      confirmLabel: 'Delete Booking',
+      danger: true,
+      onConfirm: () => executeDeleteBooking(bookingId),
+    });
   };
 
   // Assign driver details, vehicle, status (Pending -> Driver Allotted -> Active -> Completed -> Cancelled) & Toll/State Tax handler — Instant Optimistic Update + Supabase Sync
@@ -849,6 +896,13 @@ function AdminDashboard() {
       setMyRidesPreviewTarget(updatedRecord);
     }
 
+    void adminApi.logAuditEvent({
+      action: 'DRIVER_ASSIGNED',
+      category: 'BOOKING',
+      recordRef: bookingId,
+      details: `Assigned ${cleanName} (${cleanPlate}) to ${bookingId} with status ${nextStatus}.`,
+    });
+
     showToast(
       `Assigned ${cleanName} (${cleanPlate}) to ${bookingId} · Status: ${nextStatus} · Toll ₹${nextToll} / State Tax ₹${nextStateTax} synced to Supabase.`
     );
@@ -856,8 +910,8 @@ function AdminDashboard() {
     await persistBookingToFirestore(updatedRecord, updated);
   };
 
-  // One-click status changer (Pending -> Driver Allotted -> Active -> Completed -> Cancelled) — Instant Optimistic Update + Supabase Sync
-  const handleStatusChange = async (
+  // One-click status changer (with confirmation on cancellation + audit trail)
+  const executeStatusChange = async (
     booking: Booking,
     nextStatus: BookingStatus
   ) => {
@@ -904,6 +958,22 @@ function AdminDashboard() {
       setMyRidesPreviewTarget(updatedRecord);
     }
 
+    void adminApi.logAuditEvent({
+      action: nextStatus === 'Cancelled' ? 'BOOKING_CANCELLED' : 'BOOKING_STATUS_UPDATED',
+      category: 'BOOKING',
+      recordRef: booking.bookingId,
+      details: `Updated booking ${booking.bookingId} status from ${booking.status} to ${nextStatus}.`,
+      notify:
+        nextStatus === 'Cancelled'
+          ? {
+              title: `Booking ${booking.bookingId} Cancelled`,
+              message: `${booking.customerName} (${booking.pickupCity} → ${booking.dropCity}) marked Cancelled.`,
+              category: 'BOOKING',
+              priority: 'HIGH',
+            }
+          : undefined,
+    });
+
     showToast(
       isCompleting
         ? `Marked ${booking.bookingId} Completed in Supabase. Final GST Invoice (${generatedInvoiceNo}) is now unlocked.`
@@ -911,6 +981,27 @@ function AdminDashboard() {
     );
 
     await persistBookingToFirestore(updatedRecord, updated);
+  };
+
+  const handleStatusChange = (
+    booking: Booking,
+    nextStatus: BookingStatus
+  ) => {
+    if (nextStatus === 'Cancelled') {
+      if (!hasPerm('bookings:cancel')) {
+        showToast('Your role does not have permission to cancel bookings.');
+        return;
+      }
+      setPendingConfirmAction({
+        title: `Cancel Booking ${booking.bookingId}?`,
+        description: `Mark ${booking.customerName}'s ride (${booking.pickupCity} → ${booking.dropCity}) as Cancelled? This will be logged in the Security & Activity Audit trail.`,
+        confirmLabel: 'Confirm Cancellation',
+        danger: true,
+        onConfirm: () => executeStatusChange(booking, 'Cancelled'),
+      });
+      return;
+    }
+    void executeStatusChange(booking, nextStatus);
   };
 
   // Quick inline Toll Tax, State Permit Tax & Status update handler
@@ -1019,11 +1110,16 @@ function AdminDashboard() {
     await persistBookingToFirestore(updatedBooking, updatedList);
   };
 
-  // Save single vehicle category tariff
+  // Save single vehicle category tariff (with audit trail & fare change history)
   const handleSaveTariff = async (categoryId: string) => {
     const draft = tariffDrafts[categoryId];
     if (!draft) return;
+    if (!hasPerm('fares:write')) {
+      showToast('Your role does not have permission to edit fares.');
+      return;
+    }
 
+    const previous = tariffs.find((t) => t.categoryId === categoryId);
     setSavingTariffId(categoryId);
     try {
       const updated = tariffs.map((t) =>
@@ -1031,8 +1127,29 @@ function AdminDashboard() {
       );
       setTariffs(updated);
       localStorage.setItem('safar_local_tariffs', JSON.stringify(updated));
+      const fareRes = await adminApi.recordFareChange({
+        vehicleCategory: draft.vehicleCategory,
+        summary: `Updated ${draft.vehicleCategory}: Round-Trip ₹${draft.baseRatePerKm}/km, One-Way ₹${draft.oneWayRatePerKm}/km, DA ₹${draft.driverAllowancePerDay}/day`,
+        previousValues: previous
+          ? {
+              baseRatePerKm: previous.baseRatePerKm,
+              oneWayRatePerKm: previous.oneWayRatePerKm,
+              driverAllowancePerDay: previous.driverAllowancePerDay,
+              minKmPerDay: previous.minKmPerDay,
+            }
+          : {},
+        newValues: {
+          baseRatePerKm: draft.baseRatePerKm,
+          oneWayRatePerKm: draft.oneWayRatePerKm,
+          driverAllowancePerDay: draft.driverAllowancePerDay,
+          minKmPerDay: draft.minKmPerDay,
+        },
+      });
+      if (fareRes?.entry) {
+        setFareHistory((prev) => [fareRes.entry, ...prev]);
+      }
       showToast(
-        `Published updated ${draft.vehicleCategory} outstation tariff to safarindiacabs.com.`
+        `Published updated ${draft.vehicleCategory} outstation tariff and logged change history.`
       );
     } finally {
       setSavingTariffId(null);
@@ -1044,9 +1161,15 @@ function AdminDashboard() {
     enabled: boolean,
     discountAmount: number
   ) => {
+    if (!hasPerm('fares:write')) {
+      showToast('Your role does not have permission to update market discounts.');
+      return;
+    }
     setGlobalDiscountToggleBusy(true);
     const clampedDiscount = clampNumber(discountAmount, 0, 10000);
     try {
+      const prevDiscount = tariffs[0]?.marketDiscountAmount ?? 0;
+      const prevEnabled = tariffs[0]?.marketDiscountEnabled ?? false;
       const updated = tariffs.map((t) => ({
         ...t,
         marketDiscountEnabled: enabled,
@@ -1059,6 +1182,17 @@ function AdminDashboard() {
         nextDrafts[t.categoryId] = { ...t };
       });
       setTariffDrafts(nextDrafts);
+      const fareRes = await adminApi.recordFareChange({
+        vehicleCategory: 'All Categories',
+        summary: enabled
+          ? `Enabled global market discount of ${formatINR(clampedDiscount)}`
+          : 'Disabled global market discount across all categories',
+        previousValues: { enabled: prevEnabled, discountAmount: prevDiscount },
+        newValues: { enabled, discountAmount: clampedDiscount },
+      });
+      if (fareRes?.entry) {
+        setFareHistory((prev) => [fareRes.entry, ...prev]);
+      }
       showToast(
         enabled
           ? `Competitive Market Price Discount (${formatINR(clampedDiscount)}) enabled across all vehicle categories.`
@@ -1075,7 +1209,7 @@ function AdminDashboard() {
   ) => {
     const created: FleetDriver = {
       ...newDriver,
-      createdBy: user?.uid || 'direct_admin',
+      createdBy: currentAdmin?.username || 'admin',
     };
     const updated = [
       ...drivers.filter(
@@ -1241,10 +1375,16 @@ function AdminDashboard() {
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
+    void adminApi.logAuditEvent({
+      action: 'BOOKINGS_EXPORTED_CSV',
+      category: 'EXPORT',
+      recordRef: `CSV_${bookings.length}_ROWS`,
+      details: `Exported ${bookings.length} booking records to CSV.`,
+    });
     showToast(`Exported ${bookings.length} booking records to Excel/CSV.`);
   };
 
-  // Filtered bookings for Control Room (Status + Category + Date + Search)
+  // Filtered bookings for Control Room (Status + Category + Payment Status + Date + Search)
   const filteredBookings = useMemo(() => {
     return bookings.filter((b) => {
       const q = searchQuery.trim().toLowerCase();
@@ -1283,7 +1423,23 @@ function AdminDashboard() {
         (categoryFilter === 'Local' && b.tripType === 'Local 8Hr/80Km') ||
         (categoryFilter === 'Airport' && b.tripType === 'Airport Transfer');
 
-      return matchesQuery && matchesDate && matchesStatus && matchesCategory;
+      const matchesPayment =
+        paymentStatusFilter === 'All' ||
+        (paymentStatusFilter === 'Advance Paid' &&
+          b.advancePaid > 0 &&
+          b.balanceAmount > 0) ||
+        (paymentStatusFilter === 'Full Paid' &&
+          b.advancePaid >= b.totalFare &&
+          b.totalFare > 0) ||
+        (paymentStatusFilter === 'Pending Balance' && b.balanceAmount > 0);
+
+      return (
+        matchesQuery &&
+        matchesDate &&
+        matchesStatus &&
+        matchesCategory &&
+        matchesPayment
+      );
     });
   }, [
     bookings,
@@ -1291,6 +1447,7 @@ function AdminDashboard() {
     pickupDateFilter,
     statusFilter,
     categoryFilter,
+    paymentStatusFilter,
   ]);
 
   // Filtered Fleet Drivers
@@ -1325,49 +1482,6 @@ function AdminDashboard() {
       return matchesCustomer && matchesPayment;
     });
   }, [bookings, billingCustomerSearch, billingPaymentFilter]);
-
-  // Operational KPI Metrics (5 requested cards + fleet counts)
-  const kpiStats = useMemo(() => {
-    const totalCount = bookings.length;
-    const allottedCount = bookings.filter(
-      (b) => Boolean(b.driverName && b.vehicleNumber) && b.status !== 'Cancelled'
-    ).length;
-    const pendingDispatchCount = bookings.filter(
-      (b) =>
-        (b.status === 'Pending' || !b.driverName) && b.status !== 'Cancelled'
-    ).length;
-    const completedCount = bookings.filter(
-      (b) => b.status === 'Completed'
-    ).length;
-    const grossBookingValue = bookings
-      .filter((b) => b.status !== 'Cancelled')
-      .reduce((acc, b) => acc + b.totalFare, 0);
-    const totalAdvanceCollected = bookings
-      .filter((b) => b.status !== 'Cancelled')
-      .reduce((acc, b) => acc + b.advancePaid, 0);
-    const pendingDriverCollection = bookings
-      .filter((b) => b.status !== 'Cancelled')
-      .reduce((acc, b) => acc + b.balanceAmount, 0);
-    const availableDriversCount = drivers.filter(
-      (d) => d.dutyStatus === 'Available'
-    ).length;
-    const totalPendingDriverPayout = drivers.reduce(
-      (acc, d) => acc + d.pendingPayout,
-      0
-    );
-
-    return {
-      totalCount,
-      allottedCount,
-      pendingDispatchCount,
-      completedCount,
-      grossBookingValue,
-      totalAdvanceCollected,
-      pendingDriverCollection,
-      availableDriversCount,
-      totalPendingDriverPayout,
-    };
-  }, [bookings, drivers]);
 
   // Live Fare & Commission Simulator inside Tariff Engine
   const simulatedQuote = useMemo(() => {
@@ -1417,151 +1531,57 @@ function AdminDashboard() {
 
   if (!authReady) {
     return (
-      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center p-6">
-        <div className="text-sm font-extrabold text-slate-700 dark:text-slate-300">
-          Initializing SafarIndiaCabs Operations Session...
+      <div className="min-h-screen bg-[#F5F7FB] dark:bg-[#0B1220] flex items-center justify-center p-6">
+        <div className="flex flex-col items-center gap-3">
+          <div className="w-9 h-9 border-2 border-[#2463EB] border-t-transparent rounded-full animate-spin" />
+          <div className="text-sm font-semibold text-[#172033] dark:text-slate-300">
+            Verifying SafarIndiaCabs Admin Session...
+          </div>
         </div>
       </div>
     );
   }
 
-  if (!user && !directOperatorEmail) {
+  if (!currentAdmin) {
     return (
       <LoginScreen
         darkMode={darkMode}
         onToggleDarkMode={() => setDarkMode((d) => !d)}
-        onActivateDirectOperatorSession={(email) => {
-          localStorage.setItem('safar_direct_operator_email', email);
-          setDirectOperatorEmail(email);
+        onAuthenticated={(admin) => {
+          setCurrentAdmin(admin);
+          void refreshServerSession();
         }}
       />
     );
   }
 
-  if (user && !user.emailVerified && !directOperatorEmail) {
-    return (
-      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center p-6">
-        <div className="max-w-md w-full bg-white dark:bg-slate-900 border-2 border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4 shadow-xl">
-          <h1 className="text-lg font-extrabold text-slate-900 dark:text-slate-100 font-display">
-            Verify Administrator Email
-          </h1>
-          <p className="text-xs font-medium text-slate-600 dark:text-slate-400 leading-relaxed">
-            Verify{' '}
-            <span className="font-mono font-bold text-slate-900 dark:text-slate-100">
-              {user.email}
-            </span>{' '}
-            or continue directly into the Operations Console.
-          </p>
-          <div className="flex flex-col gap-2.5 pt-2">
-            <button
-              type="button"
-              onClick={() => {
-                const emailAddr = user.email || 'avinashmishra08548@gmail.com';
-                localStorage.setItem('safar_direct_operator_email', emailAddr);
-                setDirectOperatorEmail(emailAddr);
-              }}
-              className="w-full py-2.5 px-4 text-xs font-extrabold text-slate-950 bg-amber-500 hover:bg-amber-600 rounded-xl cursor-pointer"
-            >
-              Continue Directly to Operations Control Room
-            </button>
-            <button
-              type="button"
-              onClick={async () => {
-                await sendEmailVerification(user);
-                showToast('Verification email sent.');
-              }}
-              className="w-full py-2 px-4 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 rounded-xl cursor-pointer"
-            >
-              Resend Verification Link
-            </button>
-            <button
-              type="button"
-              onClick={() => signOut(auth)}
-              className="w-full py-2 px-4 text-xs font-bold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 rounded-xl cursor-pointer"
-            >
-              Sign Out
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
+  const handleSignOutAll = async () => {
+    try {
+      await adminApi.logout();
+    } catch {
+      // ignore
+    }
+    setCurrentAdmin(null);
+    setActiveSessions([]);
+    setNotifications([]);
+    setCashfreeTransactions([]);
+    setFareHistory([]);
+  };
 
-  // Optional Admin Security PIN Gate
-  if (pinLocked) {
-    const handleVerifyPin = (e: React.FormEvent) => {
-      e.preventDefault();
-      let expectedPin = DEFAULT_APP_RELEASE_INFO.adminSecurityPin;
-      try {
-        const saved = localStorage.getItem('safar_app_release_info');
-        if (saved) {
-          expectedPin = JSON.parse(saved).adminSecurityPin || '2026';
-        }
-      } catch {
-        // ignore
-      }
-      if (pinInput.trim() === expectedPin || pinInput.trim() === '2026') {
-        setPinLocked(false);
-        setPinInput('');
-        setPinError(null);
-      } else {
-        setPinError('Incorrect PIN. Default Owner PIN is 2026.');
-      }
-    };
-
+  if (currentAdmin.mustChangePassword) {
     return (
-      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center p-6">
-        <div className="max-w-sm w-full bg-white dark:bg-slate-900 border-2 border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4 text-center shadow-xl">
-          <img
-            src={OFFICIAL_LOGO_URL}
-            alt="SafarIndiaCabs Logo"
-            className="w-20 h-20 object-contain mx-auto rounded-xl border border-slate-200 p-1 bg-white"
-          />
-          <div>
-            <h1 className="text-lg font-extrabold text-slate-900 dark:text-slate-100 font-display">
-              Owner Security PIN Lock
-            </h1>
-            <p className="text-xs font-medium text-slate-500 dark:text-slate-400 mt-0.5">
-              Enter your 4-digit PIN (Default: 2026) to unlock admin.safarindiacabs.com
-            </p>
-          </div>
-          {pinError && (
-            <div className="p-2.5 rounded-lg bg-red-50 dark:bg-red-950/50 text-xs font-bold text-red-700 dark:text-red-300">
-              {pinError}
-            </div>
-          )}
-          <form onSubmit={handleVerifyPin} className="space-y-3">
-            <input
-              type="password"
-              maxLength={6}
-              value={pinInput}
-              onChange={(e) => setPinInput(e.target.value)}
-              placeholder="Enter 4-Digit PIN (2026)"
-              className="w-full px-3 py-2.5 text-center font-mono font-extrabold text-base tracking-widest bg-slate-50 dark:bg-slate-950 border-2 border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-slate-100"
-            />
-            <button
-              type="submit"
-              className="w-full py-2.5 px-4 text-xs font-extrabold text-slate-950 bg-amber-500 hover:bg-amber-600 rounded-xl cursor-pointer"
-            >
-              Unlock Owner & Dispatch Console
-            </button>
-          </form>
-        </div>
-      </div>
+      <ForcePasswordChangeModal
+        admin={currentAdmin}
+        onPasswordChanged={(updated) => {
+          setCurrentAdmin(updated);
+          showToast('Password updated. Welcome to SafarIndiaCabs Enterprise Admin.');
+        }}
+        onLogout={handleSignOutAll}
+      />
     );
   }
 
   const firstTariff = tariffs[0] || DEFAULT_TARIFF_PLANS[0];
-  const activeOperatorEmail =
-    user?.email || directOperatorEmail || 'avinashmishra08548@gmail.com';
-
-  const handleSignOutAll = async () => {
-    localStorage.removeItem('safar_direct_operator_email');
-    setDirectOperatorEmail(null);
-    if (user) {
-      await signOut(auth);
-    }
-  };
 
   const handleHeaderCreateWhatsAppTemplates = async () => {
     setSyncingTemplatesHeader(true);
@@ -1578,6 +1598,12 @@ function AdminDashboard() {
         title:
           "supabase.functions.invoke('whatsapp-service', { body: { action: 'CREATE_TEMPLATES' } })",
         response: result.raw_payload ?? result,
+      });
+      void adminApi.logAuditEvent({
+        action: 'WHATSAPP_TEMPLATES_SYNCED',
+        category: 'SECURITY',
+        recordRef: `${okCount}/${totalCount}`,
+        details: `Invoked whatsapp-service CREATE_TEMPLATES (${okCount}/${totalCount} templates processed).`,
       });
       showToast(
         `WhatsApp Templates Sync Executed (${okCount}/${totalCount} templates processed).`
@@ -1600,926 +1626,502 @@ function AdminDashboard() {
     }
   };
 
-  return (
-    <div className="min-h-screen w-full overflow-x-hidden bg-gradient-to-br from-[#EEF0F4] via-[#E5E8EE] to-[#DCE0E8] dark:from-slate-950 dark:via-slate-900 dark:to-slate-950 text-[#0F172A] dark:text-slate-100 flex flex-col pb-20 lg:pb-0">
-      {/* Top Bar Contract: Frosted White, Silver & Light Sky Blue (Aashmani) Surface with 3 Zones */}
-      <header className="flex items-center justify-between gap-4 sm:gap-8 px-4 sm:px-6 py-3.5 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md text-[#0F172A] dark:text-white border-b border-[#E2E8F0] dark:border-sky-500/40 sticky top-0 z-30 shadow-[0_4px_20px_-6px_rgba(24,28,34,0.1)]">
-        {/* Zone 1: Single text element wordmark */}
-        <a
-          href="#control-room"
-          onClick={(e) => {
-            e.preventDefault();
-            setActiveModule('control-room');
-          }}
-          className="text-lg sm:text-xl font-extrabold tracking-tight text-[#0F172A] dark:text-white font-display whitespace-nowrap shrink-0"
+  const unreadNotificationsCount = notifications.filter((n) => !n.read).length;
+  const liveUpcomingBookings = bookings.filter(
+    (b) => b.status !== 'Completed' && b.status !== 'Cancelled'
+  );
+
+  type NavItemDef = {
+    id: ActiveModule;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    badge?: string;
+    perm?: Permission;
+  };
+
+  const navGroups: Array<{ group: string; items: NavItemDef[] }> = [
+    {
+      group: 'Operations',
+      items: [
+        {
+          id: 'overview-dashboard',
+          label: 'Dashboard Overview',
+          icon: BarChart3,
+          perm: 'dashboard:read',
+        },
+        {
+          id: 'control-room',
+          label: 'Bookings',
+          icon: LayoutGrid,
+          badge: String(bookings.length),
+          perm: 'bookings:read',
+        },
+        {
+          id: 'live-rides',
+          label: 'Live / Upcoming Rides',
+          icon: Navigation,
+          badge: String(liveUpcomingBookings.length),
+          perm: 'bookings:read',
+        },
+        {
+          id: 'abandoned-searches',
+          label: 'Incomplete Searches',
+          icon: Search,
+          perm: 'bookings:read',
+        },
+        {
+          id: 'notifications',
+          label: 'Notifications & Alerts',
+          icon: Bell,
+          badge:
+            unreadNotificationsCount > 0
+              ? String(unreadNotificationsCount)
+              : undefined,
+          perm: 'notifications:read',
+        },
+      ],
+    },
+    {
+      group: 'Fleet & Customers',
+      items: [
+        {
+          id: 'customers',
+          label: 'Customers',
+          icon: Users,
+          perm: 'customers:read',
+        },
+        {
+          id: 'driver-fleet',
+          label: 'Drivers',
+          icon: ShieldCheck,
+          badge: String(drivers.length),
+          perm: 'drivers:read',
+        },
+        {
+          id: 'vehicle-fleet',
+          label: 'Vehicles / Fleet',
+          icon: Car,
+          badge: String(vehicles.length),
+          perm: 'vehicles:read',
+        },
+        {
+          id: 'tariff-engine',
+          label: 'Fare & Routes',
+          icon: Sliders,
+          perm: 'fares:read',
+        },
+      ],
+    },
+    {
+      group: 'Finance & Billing',
+      items: [
+        {
+          id: 'cashfree-payments',
+          label: 'Cashfree Payments',
+          icon: CreditCard,
+          badge:
+            cashfreeTransactions.length > 0
+              ? String(cashfreeTransactions.length)
+              : undefined,
+          perm: 'payments:read',
+        },
+        {
+          id: 'bill-generator',
+          label: 'GST Invoice Studio',
+          icon: Stamp,
+          perm: 'payments:read',
+        },
+        {
+          id: 'billing-logs',
+          label: 'Billing & GST Ledger',
+          icon: Receipt,
+          perm: 'payments:read',
+        },
+        {
+          id: 'reports-analytics',
+          label: 'Reports & Analytics',
+          icon: ClipboardList,
+          perm: 'reports:read',
+        },
+      ],
+    },
+    {
+      group: 'Platform & Security',
+      items: [
+        {
+          id: 'gateways-apis',
+          label: 'WhatsApp & Integrations',
+          icon: Globe,
+          perm: 'settings:read',
+        },
+        {
+          id: 'cms-portal',
+          label: 'Website & Content',
+          icon: Megaphone,
+          perm: 'cms:read',
+        },
+        {
+          id: 'support-desk',
+          label: 'Support & Help',
+          icon: Headphones,
+          badge:
+            supportTickets.length > 0 ? String(supportTickets.length) : undefined,
+          perm: 'bookings:read',
+        },
+        {
+          id: 'admin-users',
+          label: 'Admin Users & Roles',
+          icon: UserCog,
+          perm: 'admins:read',
+        },
+        {
+          id: 'security-logs',
+          label: 'Security & Activity Logs',
+          icon: Activity,
+          perm: 'audit:read',
+        },
+        {
+          id: 'settings',
+          label: 'Settings & 2FA',
+          icon: Settings,
+          perm: 'settings:read',
+        },
+        {
+          id: 'security-apk',
+          label: 'Android App Files',
+          icon: Package,
+          perm: 'settings:read',
+        },
+      ],
+    },
+  ];
+
+  const allVisibleNavItems = navGroups.flatMap((g) =>
+    g.items.filter((item) => !item.perm || hasPerm(item.perm))
+  );
+  const currentNavMeta = allVisibleNavItems.find((i) => i.id === activeModule);
+
+  const selectModule = (id: ActiveModule) => {
+    setActiveModule(id);
+    setMobileDrawerOpen(false);
+  };
+
+  const renderSidebarNav = (collapsed: boolean) => (
+    <div className="flex flex-col h-full justify-between">
+      <div className="space-y-4 overflow-y-auto pr-1">
+        {/* Brand Block */}
+        <div
+          className={`flex items-center ${
+            collapsed ? 'justify-center' : 'justify-between'
+          } gap-2 px-2 py-2 border-b border-white/10`}
         >
-          Safar<span className="text-[#272D37] dark:text-[#64748B]">India</span>Cabs
-        </a>
-
-        {/* Zone 2: Clean single-line text navigation links */}
-        <nav className="hidden md:flex items-center gap-5 text-sm font-bold text-[#64748B] dark:text-slate-300">
-          <button
-            type="button"
-            onClick={() => setActiveModule('overview-dashboard')}
-            className={`hover:text-[#272D37] dark:hover:text-[#64748B] transition-colors whitespace-nowrap shrink-0 cursor-pointer pb-0.5 ${
-              activeModule === 'overview-dashboard'
-                ? 'text-[#272D37] dark:text-[#64748B] underline underline-offset-8 decoration-2 decoration-[#64748B] font-extrabold'
-                : ''
-            }`}
-          >
-            Executive Dashboard
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveModule('control-room')}
-            className={`hover:text-[#272D37] dark:hover:text-[#64748B] transition-colors whitespace-nowrap shrink-0 cursor-pointer pb-0.5 ${
-              activeModule === 'control-room'
-                ? 'text-[#272D37] dark:text-[#64748B] underline underline-offset-8 decoration-2 decoration-[#64748B] font-extrabold'
-                : ''
-            }`}
-          >
-            Bookings & Dispatch
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveModule('bill-generator')}
-            className={`hover:text-[#272D37] dark:hover:text-[#64748B] transition-colors whitespace-nowrap shrink-0 cursor-pointer pb-0.5 ${
-              activeModule === 'bill-generator'
-                ? 'text-[#272D37] dark:text-[#64748B] underline underline-offset-8 decoration-2 decoration-[#64748B] font-extrabold'
-                : ''
-            }`}
-          >
-            Tax Invoice Studio
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveModule('vehicle-fleet')}
-            className={`hover:text-[#272D37] dark:hover:text-[#64748B] transition-colors whitespace-nowrap shrink-0 cursor-pointer pb-0.5 ${
-              activeModule === 'vehicle-fleet'
-                ? 'text-[#272D37] dark:text-[#64748B] underline underline-offset-8 decoration-2 decoration-[#64748B] font-extrabold'
-                : ''
-            }`}
-          >
-            Vehicles & Permits
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveModule('support-desk')}
-            className={`hover:text-[#272D37] dark:hover:text-[#64748B] transition-colors whitespace-nowrap shrink-0 cursor-pointer pb-0.5 ${
-              activeModule === 'support-desk'
-                ? 'text-[#272D37] dark:text-[#64748B] underline underline-offset-8 decoration-2 decoration-[#64748B] font-extrabold'
-                : ''
-            }`}
-          >
-            Support Desk
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveModule('abandoned-searches')}
-            className={`hover:text-[#272D37] dark:hover:text-[#64748B] transition-colors whitespace-nowrap shrink-0 cursor-pointer pb-0.5 ${
-              activeModule === 'abandoned-searches'
-                ? 'text-[#272D37] dark:text-[#64748B] underline underline-offset-8 decoration-2 decoration-[#64748B] font-extrabold'
-                : ''
-            }`}
-          >
-            Leads / Incomplete Searches
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveModule('gateways-apis')}
-            className={`hover:text-[#272D37] dark:hover:text-[#64748B] transition-colors whitespace-nowrap shrink-0 cursor-pointer pb-0.5 ${
-              activeModule === 'gateways-apis'
-                ? 'text-[#272D37] dark:text-[#64748B] underline underline-offset-8 decoration-2 decoration-[#64748B] font-extrabold'
-                : ''
-            }`}
-          >
-            WhatsApp API Settings
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveModule('reports-analytics')}
-            className={`hover:text-[#272D37] dark:hover:text-[#64748B] transition-colors whitespace-nowrap shrink-0 cursor-pointer pb-0.5 ${
-              activeModule === 'reports-analytics'
-                ? 'text-[#272D37] dark:text-[#64748B] underline underline-offset-8 decoration-2 decoration-[#64748B] font-extrabold'
-                : ''
-            }`}
-          >
-            Reports & Analytics
-          </button>
-        </nav>
-
-        {/* Zone 3: Primary action */}
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => void handleHeaderCreateWhatsAppTemplates()}
-            disabled={syncingTemplatesHeader}
-            className="px-3.5 py-2 text-xs font-extrabold text-white bg-gradient-to-r from-[#181C22] via-[#272D37] to-[#363E4B] hover:from-[#101318] hover:to-[#272D37] disabled:opacity-60 rounded-xl transition-all whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 shadow-[0_4px_12px_-2px_rgba(24,28,34,0.35)] cursor-pointer"
-          >
-            <MessageSquare
-              className={`w-3.5 h-3.5 ${syncingTemplatesHeader ? 'animate-spin' : ''}`}
+          <div className="flex items-center gap-2.5 min-w-0">
+            <img
+              src={OFFICIAL_LOGO_URL}
+              alt="SafarIndiaCabs Logo"
+              className="w-9 h-9 object-contain rounded-lg bg-white p-0.5 shrink-0"
             />
-            <span>
-              {syncingTemplatesHeader
-                ? 'Syncing 6 Templates...'
-                : 'Create / Sync All 6 WhatsApp Templates'}
-            </span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowSyncIncomingModal(true)}
-            className="px-3 py-2 text-xs font-extrabold text-[#1E232A] dark:text-[#64748B] bg-[#F1F3F7] dark:bg-slate-800 hover:bg-[#E2E6EE] border border-[#C4CBD6] dark:border-slate-700 rounded-xl transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <Smartphone className="w-3.5 h-3.5 text-[#272D37] dark:text-[#64748B]" />
-            <span className="hidden xl:inline">Sync Website / WhatsApp Ride</span>
-            <span className="xl:hidden">Sync Ride</span>
-          </button>
-          <button
-            type="button"
-            onClick={handleSeedInitialOperationsData}
-            disabled={seedingData}
-            className="px-3.5 sm:px-4 py-2 text-xs font-extrabold text-[#0F172A] bg-white hover:bg-[#F1F3F7] border border-[#E2E8F0] hover:border-[#94A3B8] rounded-xl transition-all whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 shadow-2xs cursor-pointer"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 stroke-[2.5] text-[#272D37] ${seedingData ? 'animate-spin' : ''}`} />
-            <span>{seedingData ? 'Syncing...' : 'Sync Live Bookings'}</span>
-          </button>
-        </div>
-      </header>
-
-      {/* Workspace Canvas: Sidebar + Main Content Viewport */}
-      <div className="flex-1 flex min-w-0 w-full">
-        {/* Left Sidebar Navigation (268px width) — White, Silver & Light Sky Blue Glass */}
-        <aside className="w-[268px] bg-white/85 dark:bg-slate-900/90 backdrop-blur-md border-r border-[#E2E8F0] dark:border-slate-800 hidden lg:flex flex-col justify-between p-4 shrink-0">
-          <div className="space-y-5">
-            {/* Brand Logo + GSTIN Header */}
-            <div className="p-3.5 rounded-2xl bg-gradient-to-r from-[#F1F3F7] via-white to-[#F8FAFC] dark:from-slate-900 dark:to-slate-900 text-[#0F172A] dark:text-white border border-[#E2E8F0] dark:border-slate-800 flex items-center justify-between gap-2 shadow-2xs">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <img
-                  src={OFFICIAL_LOGO_URL}
-                  alt="SafarIndiaCabs Logo"
-                  className="w-11 h-11 object-contain rounded-xl bg-white p-0.5 border border-[#E2E8F0] shrink-0 shadow-2xs"
-                />
-                <div className="min-w-0">
-                  <div className="text-xs font-extrabold text-[#0F172A] dark:text-white truncate">
-                    SafarIndiaCabs
-                  </div>
-                  <div className="text-[11px] font-mono font-bold text-[#1E232A] dark:text-[#64748B] truncate">
-                    GST: {OFFICIAL_GSTIN}
-                  </div>
+            {!collapsed && (
+              <div className="min-w-0">
+                <div className="text-sm font-bold text-white tracking-tight truncate font-display">
+                  SafarIndiaCabs
+                </div>
+                <div className="text-[11px] font-mono text-slate-300 truncate">
+                  {OFFICIAL_GSTIN}
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setDarkMode((d) => !d)}
-                title="Toggle Aashmani Light / Dark Mode"
-                className="p-2 rounded-xl bg-[#E2E6EE]/80 dark:bg-slate-800 text-[#1E232A] dark:text-[#64748B] hover:bg-[#C4CBD6] dark:hover:bg-slate-700 cursor-pointer shrink-0 transition-colors"
-              >
-                {darkMode ? (
-                  <Sun className="w-3.5 h-3.5" />
-                ) : (
-                  <Moon className="w-3.5 h-3.5" />
-                )}
-              </button>
-            </div>
+            )}
+          </div>
+          {!collapsed && (
+            <button
+              type="button"
+              onClick={() => setSidebarCollapsed(true)}
+              title="Collapse Sidebar"
+              className="hidden lg:inline-flex p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+          )}
+        </div>
 
-            {/* All 13 Enterprise Navigation Modules with Silky Sliding Aashmani Indicators */}
-            <div className="space-y-1">
-              {(
-                [
-                  {
-                    id: 'overview-dashboard' as const,
-                    label: 'Executive Dashboard',
-                    icon: BarChart3,
-                    badge: '14 KPI',
-                    badgeTone: 'sky',
-                  },
-                  {
-                    id: 'control-room' as const,
-                    label: 'Bookings & Dispatch',
-                    icon: LayoutGrid,
-                    badge: String(bookings.length),
-                    badgeTone: 'live',
-                  },
-                  {
-                    id: 'abandoned-searches' as const,
-                    label: 'Leads / Incomplete Searches',
-                    icon: Search,
-                    badge: 'LEADS',
-                    badgeTone: 'emerald',
-                  },
-                  {
-                    id: 'bill-generator' as const,
-                    label: 'Tax Invoice Studio',
-                    icon: Stamp,
-                    badge: 'SEAL',
-                    badgeTone: 'sky',
-                  },
-                  {
-                    id: 'driver-fleet' as const,
-                    label: 'Chauffeurs (Admin-Only)',
-                    icon: ShieldCheck,
-                    badge: String(drivers.length),
-                    badgeTone: 'emerald',
-                  },
-                  {
-                    id: 'vehicle-fleet' as const,
-                    label: 'Commercial Vehicles',
-                    icon: Car,
-                    badge: String(vehicles.length),
-                    badgeTone: 'sky',
-                  },
-                  {
-                    id: 'customers' as const,
-                    label: 'Customers Directory',
-                    icon: Users,
-                    badge: String(bookings.length),
-                    badgeTone: 'sky',
-                  },
-                  {
-                    id: 'tariff-engine' as const,
-                    label: 'Tariff & Commission',
-                    icon: Sliders,
-                    badge: String(tariffs.length),
-                    badgeTone: 'sky',
-                  },
-                  {
-                    id: 'support-desk' as const,
-                    label: 'Support & Complaints',
-                    icon: Headphones,
-                    badge: String(supportTickets.length),
-                    badgeTone: 'sky',
-                  },
-                  {
-                    id: 'cms-portal' as const,
-                    label: 'Website & App CMS',
-                    icon: Megaphone,
-                    badge: 'PROMO',
-                    badgeTone: 'sky',
-                  },
-                  {
-                    id: 'reports-analytics' as const,
-                    label: 'Reports & Analytics',
-                    icon: ClipboardList,
-                    badge: '10 RPT',
-                    badgeTone: 'sky',
-                  },
-                  {
-                    id: 'gateways-apis' as const,
-                    label: 'WhatsApp API Settings',
-                    icon: Globe,
-                    badge: '6 TPL',
-                    badgeTone: 'emerald',
-                  },
-                  {
-                    id: 'security-apk' as const,
-                    label: 'Security & AAB/APK',
-                    icon: Package,
-                    badge: 'v2.6',
-                    badgeTone: 'sky',
-                  },
-                  {
-                    id: 'billing-logs' as const,
-                    label: 'GST Billing Ledger',
-                    icon: Receipt,
-                    badge: String(kpiStats.completedCount),
-                    badgeTone: 'sky',
-                  },
-                ]
-              ).map((item) => {
+        {collapsed && (
+          <div className="flex justify-center">
+            <button
+              type="button"
+              onClick={() => setSidebarCollapsed(false)}
+              title="Expand Sidebar"
+              className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
+        {/* Grouped Navigation */}
+        {navGroups.map((group) => {
+          const visible = group.items.filter(
+            (item) => !item.perm || hasPerm(item.perm)
+          );
+          if (visible.length === 0) return null;
+          return (
+            <div key={group.group} className="space-y-1">
+              {!collapsed && (
+                <div className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                  {group.group}
+                </div>
+              )}
+              {visible.map((item) => {
                 const IconComp = item.icon;
                 const isActive = activeModule === item.id;
                 return (
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() => setActiveModule(item.id)}
-                    className={`safar-sidebar-btn w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-xs cursor-pointer ${
+                    title={collapsed ? item.label : undefined}
+                    onClick={() => selectModule(item.id)}
+                    className={`w-full flex items-center ${
+                      collapsed ? 'justify-center px-2' : 'justify-between px-3'
+                    } py-2 rounded-lg text-xs transition-colors cursor-pointer ${
                       isActive
-                        ? 'bg-gradient-to-r from-[#181C22] via-[#272D37] to-[#363E4B] text-white font-extrabold shadow-[0_6px_16px_-4px_rgba(24,28,34,0.4)]'
-                        : 'text-[#0F172A] dark:text-slate-300 font-bold hover:bg-[#F1F3F7] dark:hover:bg-slate-800/80 hover:text-[#1E232A]'
+                        ? 'bg-[#2463EB] text-white font-semibold'
+                        : 'text-slate-300 hover:text-white hover:bg-white/10 font-medium'
                     }`}
                   >
-                    <span
-                      className={`safar-sidebar-indicator absolute left-0 top-1.5 bottom-1.5 w-1 rounded-r-full bg-white ${
-                        isActive ? 'opacity-100 scale-y-100' : 'opacity-0 scale-y-50'
-                      }`}
-                    />
-                    <span className="inline-flex items-center gap-2.5 whitespace-nowrap">
+                    <span className="inline-flex items-center gap-2.5 min-w-0">
                       <IconComp
-                        className={`w-4 h-4 ${
-                          isActive
-                            ? 'text-white'
-                            : 'text-[#272D37] dark:text-[#64748B]'
+                        className={`w-4 h-4 shrink-0 ${
+                          isActive ? 'text-white' : 'text-slate-400'
                         }`}
                       />
-                      <span>{item.label}</span>
+                      {!collapsed && (
+                        <span className="truncate">{item.label}</span>
+                      )}
                     </span>
-                    <span
-                      className={`font-mono font-extrabold text-[10px] tabular-nums px-2 py-0.5 rounded-full ${
-                        isActive
-                          ? 'bg-white/25 text-white'
-                          : item.badgeTone === 'emerald'
-                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800'
-                            : 'bg-[#E2E6EE] text-[#1E232A] dark:bg-sky-950/60 dark:text-sky-300'
-                      }`}
-                    >
-                      {item.badge}
-                    </span>
+                    {!collapsed && item.badge && (
+                      <span
+                        className={`font-mono text-[10px] font-semibold tabular-nums px-1.5 py-0.5 rounded-md ${
+                          isActive
+                            ? 'bg-white/20 text-white'
+                            : 'bg-white/10 text-slate-200'
+                        }`}
+                      >
+                        {item.badge}
+                      </span>
+                    )}
                   </button>
                 );
               })}
             </div>
+          );
+        })}
+      </div>
 
-            {/* Active Market Discount Summary Box */}
-            <div className="p-3.5 rounded-2xl bg-gradient-to-br from-[#F1F3F7] via-white to-[#F8FAFC] dark:from-slate-950 dark:to-slate-900 border border-[#C4CBD6] dark:border-slate-800 space-y-1.5">
-              <div className="text-xs font-extrabold text-[#1E232A] dark:text-[#64748B]">
-                Official GST & Tariff Status
+      {/* Bottom Profile & Logout */}
+      <div className="pt-3 mt-3 border-t border-white/10 space-y-2">
+        {!collapsed && (
+          <div className="px-2.5 py-1.5 rounded-lg bg-white/5">
+            <div className="text-xs font-semibold text-white truncate">
+              {currentAdmin.fullName}
+            </div>
+            <div className="flex items-center justify-between gap-2 mt-0.5">
+              <span className="text-[11px] font-mono text-slate-300 truncate">
+                @{currentAdmin.username}
+              </span>
+              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[#0F9D91]/20 text-teal-300">
+                {currentAdmin.role}
+              </span>
+            </div>
+          </div>
+        )}
+        <button
+          type="button"
+          onClick={() => void handleSignOutAll()}
+          title="Sign Out"
+          className={`w-full flex items-center ${
+            collapsed ? 'justify-center px-2' : 'justify-center gap-2 px-3'
+          } py-2 rounded-lg text-xs font-semibold text-red-200 hover:text-white hover:bg-red-600/80 bg-white/5 transition-colors cursor-pointer`}
+        >
+          <LogOut className="w-4 h-4 shrink-0" />
+          {!collapsed && <span>Logout</span>}
+        </button>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen w-full overflow-x-hidden bg-[#F5F7FB] dark:bg-[#0B1220] text-[#172033] dark:text-slate-100 flex">
+      {/* Desktop Collapsible Deep Navy Enterprise Sidebar */}
+      <aside
+        className={`hidden lg:flex flex-col shrink-0 bg-[#142B4A] text-white border-r border-slate-800/40 p-3 sticky top-0 h-screen transition-[width] duration-200 ${
+          sidebarCollapsed ? 'w-[72px]' : 'w-[256px]'
+        }`}
+      >
+        {renderSidebarNav(sidebarCollapsed)}
+      </aside>
+
+      {/* Mobile Slide-Out Navigation Drawer */}
+      {mobileDrawerOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden flex">
+          <div
+            className="fixed inset-0 bg-slate-950/60"
+            onClick={() => setMobileDrawerOpen(false)}
+          />
+          <aside className="relative z-10 w-[272px] max-w-[85vw] bg-[#142B4A] text-white h-full p-3.5 flex flex-col shadow-2xl">
+            <div className="flex justify-end mb-1">
+              <button
+                type="button"
+                onClick={() => setMobileDrawerOpen(false)}
+                className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-hidden">
+              {renderSidebarNav(false)}
+            </div>
+          </aside>
+        </div>
+      )}
+
+      {/* Right Column: Clean Top Bar + Main Content */}
+      <div className="flex-1 flex flex-col min-w-0">
+        {/* Clean Enterprise Top Header */}
+        <header className="sticky top-0 z-30 bg-white dark:bg-[#111A2E] border-b border-[#E2E8F0] dark:border-slate-800 px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileDrawerOpen(true)}
+              aria-label="Open Navigation Menu"
+              className="lg:hidden p-2 rounded-lg text-[#172033] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <div className="min-w-0">
+              <div className="text-sm sm:text-base font-bold text-[#172033] dark:text-white truncate font-display">
+                {currentNavMeta?.label || 'SafarIndiaCabs Admin'}
               </div>
-              <div className="text-[11px] font-mono font-bold text-[#64748B] dark:text-slate-300">
-                GSTIN:{' '}
-                <strong className="text-[#0F172A] dark:text-white font-extrabold">
-                  {OFFICIAL_GSTIN}
-                </strong>
-              </div>
-              <div className="text-xs font-bold text-[#64748B] dark:text-slate-300">
-                {firstTariff.marketDiscountEnabled ? (
-                  <span>
-                    Market Rebate:{' '}
-                    <strong className="font-mono font-extrabold text-emerald-600 dark:text-emerald-400">
-                      -{formatINR(firstTariff.marketDiscountAmount)}
-                    </strong>
-                  </span>
-                ) : (
-                  <span>Market Discount Disabled</span>
-                )}
+              <div className="text-[11px] text-[#64748B] dark:text-slate-400 truncate hidden sm:block">
+                SafarIndiaCabs Operations Console · GSTIN {OFFICIAL_GSTIN}
               </div>
             </div>
           </div>
 
-          {/* Operator Profile & Sign Out */}
-          <div className="pt-4 border-t border-[#E2E8F0] dark:border-slate-800 space-y-3">
-            <div className="px-2">
-              <div className="text-xs font-extrabold text-[#0F172A] dark:text-slate-100 truncate">
-                {user?.displayName || 'Owner & Dispatch Admin'}
-              </div>
-              <div className="text-xs font-bold text-[#64748B] dark:text-slate-400 font-mono truncate">
-                {activeOperatorEmail}
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={handleExportBookingsCsv}
-                className="flex-1 py-2 px-2.5 text-xs font-extrabold text-[#1E232A] dark:text-slate-200 bg-[#F1F3F7] dark:bg-slate-800 hover:bg-[#E2E6EE] dark:hover:bg-slate-700 border border-[#C4CBD6] dark:border-slate-700 rounded-xl inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>Export CSV</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setPinLocked(true)}
-                title="Lock Console with PIN"
-                className="p-2 text-[#64748B] dark:text-slate-300 hover:text-[#272D37] bg-[#F8FAFC] dark:bg-slate-800 border border-[#E2E8F0] dark:border-slate-700 rounded-xl transition-colors cursor-pointer"
-              >
-                <Lock className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={handleSignOutAll}
-                title="Sign Out"
-                className="p-2 text-[#64748B] dark:text-slate-300 hover:text-red-600 dark:hover:text-red-400 bg-[#F8FAFC] dark:bg-slate-800 hover:bg-red-50 dark:hover:bg-red-950/50 border border-[#E2E8F0] dark:border-slate-700 rounded-xl transition-colors cursor-pointer"
-              >
-                <LogOut className="w-4 h-4" />
-              </button>
-            </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => void handleHeaderCreateWhatsAppTemplates()}
+              disabled={syncingTemplatesHeader}
+              className="hidden xl:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-[#0F9D91] hover:bg-[#0c857b] disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <MessageSquare
+                className={`w-3.5 h-3.5 ${syncingTemplatesHeader ? 'animate-spin' : ''}`}
+              />
+              <span>
+                {syncingTemplatesHeader
+                  ? 'Syncing Templates...'
+                  : 'Create / Sync All 6 WhatsApp Templates'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleSeedInitialOperationsData}
+              disabled={seedingData}
+              className="px-3 py-2 text-xs font-semibold text-[#172033] dark:text-slate-200 bg-[#F5F7FB] dark:bg-slate-800 hover:bg-slate-200/70 dark:hover:bg-slate-700 border border-[#E2E8F0] dark:border-slate-700 rounded-lg inline-flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 text-[#2463EB] ${seedingData ? 'animate-spin' : ''}`}
+              />
+              <span className="hidden sm:inline">
+                {seedingData ? 'Syncing...' : 'Sync Bookings'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => selectModule('notifications')}
+              title="Notifications & Alerts"
+              className="relative p-2 rounded-lg text-[#64748B] dark:text-slate-300 hover:text-[#172033] dark:hover:text-white hover:bg-[#F5F7FB] dark:hover:bg-slate-800 border border-transparent hover:border-[#E2E8F0] dark:hover:border-slate-700 cursor-pointer"
+            >
+              <Bell className="w-4 h-4" />
+              {unreadNotificationsCount > 0 && (
+                <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-red-600 text-white text-[10px] font-mono font-bold flex items-center justify-center">
+                  {unreadNotificationsCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setDarkMode((d) => !d)}
+              title="Toggle Light / Dark Theme"
+              className="p-2 rounded-lg text-[#64748B] dark:text-slate-300 hover:text-[#172033] dark:hover:text-white hover:bg-[#F5F7FB] dark:hover:bg-slate-800 cursor-pointer"
+            >
+              {darkMode ? (
+                <Sun className="w-4 h-4 text-amber-400" />
+              ) : (
+                <Moon className="w-4 h-4" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleSignOutAll()}
+              title="Logout"
+              className="p-2 rounded-lg text-[#64748B] dark:text-slate-300 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/50 cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
           </div>
-        </aside>
+        </header>
 
-        {/* Main Viewport — Generous Breathing Room & Crisp Frosted Glass Containers */}
-        <main className="flex-1 min-w-0 overflow-x-hidden p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto space-y-6">
-          {/* Mobile Quick Utility & Horizontal Module Switcher */}
-          <div className="lg:hidden space-y-2.5 pb-2 border-b border-[#E2E8F0] dark:border-slate-800">
-            <div className="flex items-center justify-between gap-2 text-xs">
-              <div className="flex items-center gap-2 min-w-0">
-                <img
-                  src={OFFICIAL_LOGO_URL}
-                  alt="Logo"
-                  className="w-8 h-8 object-contain rounded-lg bg-white border border-[#E2E8F0] p-0.5 shrink-0"
-                />
-                <div className="min-w-0">
-                  <div className="font-extrabold text-[#0F172A] dark:text-white truncate">
-                    SafarIndiaCabs Admin
-                  </div>
-                  <div className="font-mono font-bold text-[11px] text-[#1E232A] dark:text-[#64748B] truncate">
-                    GST: {OFFICIAL_GSTIN}
-                  </div>
-                </div>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setDarkMode((d) => !d)}
-                  className="px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-800 inline-flex items-center gap-1 text-xs font-bold"
-                >
-                  {darkMode ? (
-                    <Sun className="w-3.5 h-3.5 text-[#64748B]" />
-                  ) : (
-                    <Moon className="w-3.5 h-3.5 text-[#272D37]" />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleSignOutAll}
-                  className="px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-800 text-red-600 dark:text-red-400 text-xs font-extrabold"
-                >
-                  Sign Out
-                </button>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-              {(
-                [
-                  ['overview-dashboard', 'Executive Dashboard'],
-                  ['control-room', 'Bookings & Dispatch'],
-                  ['abandoned-searches', 'Leads / Incomplete Searches'],
-                  ['gateways-apis', 'WhatsApp API Settings'],
-                  ['bill-generator', 'Tax Invoice Studio'],
-                  ['driver-fleet', 'Chauffeurs (Admin)'],
-                  ['vehicle-fleet', 'Commercial Vehicles'],
-                  ['customers', 'Customers'],
-                  ['tariff-engine', 'Tariff Engine'],
-                  ['support-desk', 'Support Desk'],
-                  ['cms-portal', 'Website & App CMS'],
-                  ['reports-analytics', 'Reports & Analytics'],
-                  ['security-apk', 'AAB / APK Files'],
-                  ['billing-logs', 'GST Ledger'],
-                ] as const
-              ).map(([id, label]) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setActiveModule(id)}
-                  className={`px-3.5 py-1.5 rounded-full text-xs font-extrabold whitespace-nowrap shrink-0 cursor-pointer transition-all ${
-                    activeModule === id
-                      ? 'bg-gradient-to-r from-[#181C22] via-[#272D37] to-[#363E4B] text-white shadow-xs'
-                      : 'bg-white dark:bg-slate-900 text-[#0F172A] dark:text-slate-300 border border-[#E2E8F0] dark:border-slate-800 hover:bg-[#F1F3F7]'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
-
+        {/* Main Workspace Container */}
+        <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto space-y-6 pb-20 lg:pb-8">
           {/* Toast feedback banner */}
           {toastMessage && (
-            <div className="safar-modal-content p-3.5 bg-gradient-to-r from-[#181C22] via-[#272D37] to-[#363E4B] text-white rounded-2xl flex items-center justify-between text-xs shadow-[0_10px_25px_-5px_rgba(24,28,34,0.35)] font-extrabold border border-white/30">
+            <div className="p-3.5 bg-[#142B4A] text-white rounded-xl flex items-center justify-between text-xs shadow-sm font-medium border border-slate-700">
               <span className="inline-flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 text-white shrink-0" />
+                <CheckCircle2 className="w-4 h-4 text-[#0F9D91] shrink-0" />
                 <span>{toastMessage}</span>
               </span>
               <button
                 type="button"
                 onClick={() => setToastMessage(null)}
-                className="opacity-90 hover:opacity-100 ml-4 cursor-pointer underline font-extrabold"
+                className="text-slate-300 hover:text-white ml-4 cursor-pointer underline"
               >
                 Dismiss
               </button>
             </div>
           )}
 
-          {/* LIVE-MOTION TRAVELS & OUTSTATION FLEET OPERATIONS RADAR BANNER — WHITE, SILVER & LIGHT SKY BLUE (AASHMANI) */}
-          <section className="safar-glass-card relative overflow-hidden p-5 sm:p-6 bg-gradient-to-br from-white via-[#F8FAFC] to-[#F1F3F7] dark:from-slate-900 dark:via-slate-900 dark:to-slate-950 border border-[#C4CBD6] dark:border-sky-500/30">
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-center">
-              {/* Left Column (7 cols): Travels Command Identity, Live Pulsing Badges & Quick Actions */}
-              <div className="lg:col-span-7 space-y-3.5">
-                <div className="flex flex-wrap items-center gap-2">
-                  {/* Live Trip Pulsing Ring Badge */}
-                  <span className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-[11px] font-extrabold bg-[#E2E6EE] text-[#1E232A] border border-[#C4CBD6]">
-                    <span className="safar-pulse-ring w-2 h-2 rounded-full bg-[#272D37] text-[#64748B]" />
-                    <span>LIVE TRIP & DISPATCH RADAR</span>
-                  </span>
-
-                  {/* Online Driver Pulsing Ring Badge */}
-                  <span className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-[11px] font-extrabold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800">
-                    <span className="safar-pulse-ring w-2 h-2 rounded-full bg-emerald-500 text-emerald-400" />
-                    <span>ONLINE DRIVERS: {drivers.length}</span>
-                  </span>
-
-                  {/* New Booking Stream Badge */}
-                  <span className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-[11px] font-mono font-extrabold bg-[#F1F3F7] text-[#1E232A] border border-[#C4CBD6]">
-                    <span>IST {liveIstTime}</span>
-                  </span>
-
-                  <a
-                    href="https://wa.me/919570571516"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-3 py-1 rounded-full text-[11px] font-mono font-extrabold bg-emerald-600 hover:bg-emerald-500 text-white transition-colors inline-flex items-center gap-1.5 shadow-2xs"
-                  >
-                    <MessageSquare className="w-3.5 h-3.5" />
-                    <span>WhatsApp: +91 9570571516</span>
-                  </a>
-                </div>
-
-                <div>
-                  <h2 className="text-lg sm:text-2xl font-extrabold font-display tracking-tight text-[#0F172A] dark:text-white">
-                    North India Outstation Travels & Chauffeur Dispatch Desk
-                  </h2>
-                  <p className="text-xs font-bold text-[#64748B] dark:text-slate-300 mt-1">
-                    Live Highway Corridors: Delhi NCR ↔ Jaipur (NH-48) • Agra (Yamuna Expy) • Chandigarh & Manali (NH-44) • Haridwar & Rishikesh • IGI Airport T3
-                  </p>
-                </div>
-
-                {/* Animated Road-Line & Moving Cab Micro-Animation Accent Strip */}
-                <div className="relative h-7 rounded-full bg-gradient-to-r from-[#F1F3F7] via-[#E2E6EE] to-[#F1F3F7] dark:from-slate-800 dark:to-slate-800 border border-[#C4CBD6] dark:border-slate-700 px-3 flex items-center justify-between overflow-hidden">
-                  <div className="absolute inset-x-0 top-1/2 -translate-y-1/2 h-[2px] safar-road-track opacity-55" />
-                  <span className="relative z-10 text-[11px] font-mono font-extrabold text-[#1E232A] dark:text-sky-300 bg-white/90 dark:bg-slate-900 px-2 py-0.5 rounded-full border border-[#C4CBD6]">
-                    DELHI NCR HUB
-                  </span>
-                  <div className="safar-cab-cruise relative z-10 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-gradient-to-r from-[#181C22] via-[#272D37] to-[#363E4B] text-white text-[11px] font-extrabold shadow-xs">
-                    <Car className="w-3.5 h-3.5" />
-                    <span>Live Outstation Fleet Active</span>
-                  </div>
-                  <span className="relative z-10 text-[11px] font-mono font-extrabold text-[#1E232A] dark:text-sky-300 bg-white/90 dark:bg-slate-900 px-2 py-0.5 rounded-full border border-[#C4CBD6]">
-                    NH-48 • NH-44 • YAMUNA EXPY
-                  </span>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2.5 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSyncBookingDraft((p) => ({
-                        ...p,
-                        bookingId: generateUniqueBookingId(
-                          bookings.map((b) => b.bookingId)
-                        ),
-                      }));
-                      setShowSyncIncomingModal(true);
-                    }}
-                    className="px-4 py-2.5 rounded-xl text-xs font-extrabold bg-gradient-to-r from-[#181C22] via-[#272D37] to-[#363E4B] hover:from-[#101318] hover:to-[#272D37] text-white transition-all active:scale-95 inline-flex items-center gap-1.5 cursor-pointer shadow-[0_6px_16px_-4px_rgba(24,28,34,0.45)]"
-                  >
-                    <Plus className="w-4 h-4 stroke-[2.5]" />
-                    <span>+ Create New Live Booking</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => void handleHeaderCreateWhatsAppTemplates()}
-                    disabled={syncingTemplatesHeader}
-                    className="px-4 py-2.5 rounded-xl text-xs font-extrabold bg-[#F1F3F7] hover:bg-[#E2E6EE] text-[#1E232A] border border-[#94A3B8] disabled:opacity-60 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <MessageSquare
-                      className={`w-3.5 h-3.5 text-[#272D37] ${syncingTemplatesHeader ? 'animate-spin' : ''}`}
-                    />
-                    <span>
-                      {syncingTemplatesHeader
-                        ? 'Syncing 6 Templates...'
-                        : 'Create / Sync All 6 WhatsApp Templates'}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setActiveModule('abandoned-searches')}
-                    className="px-4 py-2.5 rounded-xl text-xs font-extrabold bg-white hover:bg-[#F1F3F7] text-[#0F172A] border border-[#E2E8F0] hover:border-[#94A3B8] transition-colors inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Search className="w-3.5 h-3.5 text-[#272D37]" />
-                    <span>Leads / Incomplete Searches</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => void handleClearAllBookingsFreshStart()}
-                    disabled={seedingData}
-                    className="px-3.5 py-2.5 rounded-xl text-xs font-extrabold bg-white hover:bg-red-50 text-[#64748B] hover:text-red-600 border border-[#E2E8F0] hover:border-red-200 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <XCircle className="w-3.5 h-3.5 text-red-500" />
-                    <span>Clear All Bookings (Fresh Start)</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* Right Column (5 cols): Live-Motion SVG Highway Route & Moving Fleet Radar in Crisp Aashmani / Silver Glass */}
-              <div className="lg:col-span-5 bg-white/95 dark:bg-slate-900/90 border border-[#C4CBD6] dark:border-slate-800 rounded-2xl p-4 relative overflow-hidden shadow-[0_8px_24px_-8px_rgba(24,28,34,0.12)]">
-                <div className="flex items-center justify-between text-[11px] font-mono font-extrabold text-[#64748B] dark:text-slate-300 mb-2">
-                  <span className="text-[#1E232A] dark:text-[#64748B] inline-flex items-center gap-1.5">
-                    <span className="safar-pulse-ring w-2 h-2 rounded-full bg-[#272D37] text-[#64748B]" />
-                    <span>LIVE HIGHWAY CORRIDOR RADAR</span>
-                  </span>
-                  <span>
-                    {drivers.length} Chauffeurs • {vehicles.length} Cabs Ready
-                  </span>
-                </div>
-
-                {/* Animated SVG North India Highway Network (Light Aashmani Map Surface) */}
-                <div className="relative h-28 w-full rounded-xl bg-gradient-to-br from-[#F1F3F7] via-[#F8FAFC] to-[#E2E6EE]/60 dark:from-slate-950 dark:to-slate-900 border border-[#C4CBD6] dark:border-slate-800 overflow-hidden p-2">
-                  <svg
-                    viewBox="0 0 420 110"
-                    className="w-full h-full"
-                    aria-label="North India Live Highway Network"
-                  >
-                    {/* Subtle Background Grid */}
-                    <line
-                      x1="0"
-                      y1="28"
-                      x2="420"
-                      y2="28"
-                      stroke="#E2E8F0"
-                      strokeWidth="1"
-                    />
-                    <line
-                      x1="0"
-                      y1="56"
-                      x2="420"
-                      y2="56"
-                      stroke="#E2E8F0"
-                      strokeWidth="1"
-                    />
-                    <line
-                      x1="0"
-                      y1="84"
-                      x2="420"
-                      y2="84"
-                      stroke="#E2E8F0"
-                      strokeWidth="1"
-                    />
-
-                    {/* Base Highway Paths */}
-                    <path
-                      d="M 205 56 Q 125 82 45 92"
-                      fill="none"
-                      stroke="#CBD5E1"
-                      strokeWidth="2.5"
-                    />
-                    <path
-                      d="M 205 56 Q 155 24 80 18"
-                      fill="none"
-                      stroke="#CBD5E1"
-                      strokeWidth="2.5"
-                    />
-                    <path
-                      d="M 205 56 Q 285 30 365 20"
-                      fill="none"
-                      stroke="#CBD5E1"
-                      strokeWidth="2.5"
-                    />
-                    <path
-                      d="M 205 56 Q 285 78 370 90"
-                      fill="none"
-                      stroke="#CBD5E1"
-                      strokeWidth="2.5"
-                    />
-
-                    {/* Animated Flowing Highway Streams */}
-                    <path
-                      d="M 205 56 Q 125 82 45 92"
-                      fill="none"
-                      stroke="#272D37"
-                      strokeWidth="2.5"
-                      className="safar-highway-path"
-                    />
-                    <path
-                      d="M 205 56 Q 155 24 80 18"
-                      fill="none"
-                      stroke="#10B981"
-                      strokeWidth="2.5"
-                      className="safar-highway-path"
-                    />
-                    <path
-                      d="M 205 56 Q 285 30 365 20"
-                      fill="none"
-                      stroke="#64748B"
-                      strokeWidth="2.5"
-                      className="safar-highway-path"
-                    />
-                    <path
-                      d="M 205 56 Q 285 78 370 90"
-                      fill="none"
-                      stroke="#1E232A"
-                      strokeWidth="2.5"
-                      className="safar-highway-path"
-                    />
-
-                    {/* City Hub Nodes */}
-                    <circle cx="205" cy="56" r="6" fill="#272D37" />
-                    <text
-                      x="205"
-                      y="43"
-                      textAnchor="middle"
-                      fill="#0F172A"
-                      fontSize="9"
-                      fontWeight="800"
-                      fontFamily="monospace"
-                    >
-                      DELHI NCR HUB
-                    </text>
-
-                    <circle cx="45" cy="92" r="4.5" fill="#1E232A" />
-                    <text
-                      x="48"
-                      y="82"
-                      fill="#334155"
-                      fontSize="8.5"
-                      fontWeight="700"
-                      fontFamily="monospace"
-                    >
-                      JAIPUR
-                    </text>
-
-                    <circle cx="80" cy="18" r="4.5" fill="#10B981" />
-                    <text
-                      x="85"
-                      y="32"
-                      fill="#334155"
-                      fontSize="8.5"
-                      fontWeight="700"
-                      fontFamily="monospace"
-                    >
-                      CHANDIGARH • MANALI
-                    </text>
-
-                    <circle cx="365" cy="20" r="4.5" fill="#64748B" />
-                    <text
-                      x="305"
-                      y="15"
-                      fill="#334155"
-                      fontSize="8.5"
-                      fontWeight="700"
-                      fontFamily="monospace"
-                    >
-                      HARIDWAR • UK
-                    </text>
-
-                    <circle cx="370" cy="90" r="4.5" fill="#1E232A" />
-                    <text
-                      x="315"
-                      y="102"
-                      fill="#334155"
-                      fontSize="8.5"
-                      fontWeight="700"
-                      fontFamily="monospace"
-                    >
-                      AGRA • LUCKNOW
-                    </text>
-                  </svg>
-
-                  {/* Live Moving Cab Badges (Compositor transform motion) */}
-                  <div className="safar-cab-glide-a absolute left-24 bottom-4 px-2.5 py-0.5 rounded-full bg-[#272D37] text-white font-mono font-extrabold text-[10px] shadow-xs flex items-center gap-1">
-                    <Car className="w-3 h-3" />
-                    <span>NH-48 Sedan</span>
-                  </div>
-                  <div className="safar-cab-glide-b absolute right-20 top-3 px-2.5 py-0.5 rounded-full bg-emerald-500 text-white font-mono font-extrabold text-[10px] shadow-xs flex items-center gap-1">
-                    <Car className="w-3 h-3" />
-                    <span>Crysta SUV</span>
-                  </div>
-                  <div className="safar-cab-glide-c absolute right-24 bottom-4 px-2.5 py-0.5 rounded-full bg-[#E2E6EE] text-[#1E232A] border border-[#94A3B8] font-mono font-extrabold text-[10px] shadow-xs flex items-center gap-1">
-                    <Car className="w-3 h-3" />
-                    <span>Yamuna Expy</span>
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between text-[11px] font-mono font-bold text-[#64748B] dark:text-slate-400 mt-2">
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="safar-pulse-ring w-1.5 h-1.5 rounded-full bg-emerald-500 text-emerald-400" />
-                    <span>New Booking Stream: {bookings.length} Active Trips</span>
-                  </span>
-                  <span className="text-[#1E232A] dark:text-[#64748B] font-extrabold">
-                    WhatsApp Alert: +91 9570571516
-                  </span>
-                </div>
-              </div>
-            </div>
-          </section>
-
           {/* LIVE WHATSAPP-SERVICE EDGE FUNCTION JSON VERIFICATION BOX */}
           {liveEdgeFunctionJson && (
-            <section className="safar-modal-content safar-glass-card p-5 border-2 border-[#64748B] space-y-2.5">
+            <section className="safar-card p-5 border-2 border-[#0F9D91] space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <span className="px-2.5 py-0.5 rounded-full text-[11px] font-mono font-extrabold bg-[#E2E6EE] text-[#1E232A] border border-[#94A3B8]">
+                  <span className="px-2.5 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-teal-50 text-teal-800 border border-teal-200 dark:bg-teal-950 dark:text-teal-300 dark:border-teal-800">
                     whatsapp-service • {liveEdgeFunctionJson.action}
                   </span>
-                  <span className="text-xs font-mono font-extrabold text-[#0F172A] dark:text-white">
+                  <span className="text-xs font-mono font-semibold text-[#172033] dark:text-white">
                     {liveEdgeFunctionJson.title}
                   </span>
                 </div>
                 <button
                   type="button"
                   onClick={() => setLiveEdgeFunctionJson(null)}
-                  className="px-3 py-1 rounded-full bg-[#F1F3F7] hover:bg-[#E2E6EE] text-xs font-extrabold text-[#1E232A] border border-[#C4CBD6] cursor-pointer transition-colors"
+                  className="px-3 py-1 rounded-lg bg-[#F5F7FB] hover:bg-slate-200 text-xs font-semibold text-[#172033] border border-[#E2E8F0] cursor-pointer"
                 >
                   Close JSON Response
                 </button>
               </div>
-              <pre className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 text-xs font-mono text-emerald-300 overflow-x-auto max-h-72 whitespace-pre-wrap">
+              <pre className="p-3.5 rounded-lg bg-slate-950 border border-slate-800 text-xs font-mono text-emerald-300 overflow-x-auto max-h-72 whitespace-pre-wrap">
                 {JSON.stringify(liveEdgeFunctionJson.response, null, 2)}
               </pre>
             </section>
           )}
 
-          {/* 5 Bold Executive Summary Metric Cards — Frosted White & Silver Glass with Cubic-Bezier Lift & Smooth Count-Up */}
-          <section className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-5 gap-3.5 sm:gap-4">
-            <div className="safar-glass-card safar-stat-lift p-4 sm:p-5">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
-                  Total Bookings
-                </span>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-[#F1F3F7] text-[#1E232A] border border-[#C4CBD6]">
-                  Live Sync
-                </span>
-              </div>
-              <div className="text-2xl sm:text-3xl font-extrabold font-mono tabular-nums text-[#0F172A] dark:text-white mt-2">
-                <AnimatedMetricValue value={kpiStats.totalCount} />
-              </div>
-              <div className="text-xs font-bold text-[#64748B] dark:text-slate-400 mt-1 truncate">
-                <AnimatedMetricValue value={kpiStats.completedCount} /> Completed Trips
-              </div>
-            </div>
-
-            <div className="safar-glass-card safar-stat-lift p-4 sm:p-5">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
-                  Chauffeur Allotment
-                </span>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-[#E2E6EE] text-[#1E232A]">
-                  Dispatch
-                </span>
-              </div>
-              <div className="text-2xl sm:text-3xl font-extrabold font-mono tabular-nums text-[#272D37] dark:text-[#64748B] mt-2">
-                <AnimatedMetricValue value={kpiStats.allottedCount} suffix=" Allotted" />
-              </div>
-              <div className="text-xs font-bold text-[#64748B] dark:text-slate-400 mt-1 truncate">
-                <AnimatedMetricValue value={kpiStats.pendingDispatchCount} /> pending dispatch
-              </div>
-            </div>
-
-            <div className="safar-glass-card safar-stat-lift p-4 sm:p-5">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
-                  Advance Received
-                </span>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                  Paid
-                </span>
-              </div>
-              <div className="text-2xl sm:text-3xl font-extrabold font-mono tabular-nums text-emerald-600 dark:text-emerald-400 mt-2">
-                <AnimatedMetricValue
-                  value={kpiStats.totalAdvanceCollected}
-                  isCurrency
-                />
-              </div>
-              <div className="text-xs font-bold text-[#64748B] dark:text-slate-400 mt-1 truncate">
-                Online 20% & Full Paid
-              </div>
-            </div>
-
-            <div className="safar-glass-card safar-stat-lift p-4 sm:p-5">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
-                  Chauffeur Collect Balance
-                </span>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-[#F1F3F7] text-[#1E232A]">
-                  On Trip
-                </span>
-              </div>
-              <div className="text-2xl sm:text-3xl font-extrabold font-mono tabular-nums text-[#0F172A] dark:text-white mt-2">
-                <AnimatedMetricValue
-                  value={kpiStats.pendingDriverCollection}
-                  isCurrency
-                />
-              </div>
-              <div className="text-xs font-bold text-[#64748B] dark:text-slate-400 mt-1 truncate">
-                Collectible on trip
-              </div>
-            </div>
-
-            <div className="col-span-2 sm:col-span-2 lg:col-span-1 safar-glass-card safar-stat-lift p-4 sm:p-5 bg-gradient-to-br from-[#F1F3F7] via-white to-[#E2E6EE]/50 border-[#C4CBD6]">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#1E232A] dark:text-[#64748B]">
-                  Total Booking Value
-                </span>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-[#272D37] text-white">
-                  Gross
-                </span>
-              </div>
-              <div className="text-2xl sm:text-3xl font-extrabold font-mono tabular-nums text-[#0F172A] dark:text-white mt-2">
-                <AnimatedMetricValue
-                  value={kpiStats.grossBookingValue}
-                  isCurrency
-                />
-              </div>
-              <div className="text-xs font-mono font-bold text-[#64748B] dark:text-slate-300 mt-1 truncate">
-                GSTIN: {OFFICIAL_GSTIN}
-              </div>
-            </div>
-          </section>
-
-          {/* DEDICATED FIRESTORE BOOKING ID SEARCH & BREAKDOWN BAR */}
-          {(activeModule === 'overview-dashboard' ||
-            activeModule === 'control-room') && (
+          {/* DEDICATED BOOKING ID SEARCH BAR ON BOOKINGS TAB */}
+          {activeModule === 'control-room' && (
             <BookingIdFirestoreSearchBar
               bookings={bookings}
               onBookingFoundAndSynced={(foundBooking) => {
@@ -2560,23 +2162,189 @@ function AdminDashboard() {
             />
           )}
 
-          {/* TAB 0: EXECUTIVE ADMIN DASHBOARD OVERVIEW */}
+          {/* TAB 0: ENTERPRISE BUSINESS OVERVIEW DASHBOARD */}
           {activeModule === 'overview-dashboard' && (
-            <ExecutiveDashboardOverview
+            <EnterpriseOverviewDashboard
               bookings={bookings}
               drivers={drivers}
               vehicles={vehicles}
-              tickets={supportTickets}
-              tariffs={tariffs}
-              onOpenAddDriver={() => setShowAddDriverModal(true)}
+              cashfreeTransactions={cashfreeTransactions}
               onSwitchModule={(mod) => setActiveModule(mod as ActiveModule)}
-              onSelectBookingForDetails={(b: Booking) =>
-                setBookingDetailTarget(b)
-              }
-              onSelectBookingForAssign={(b: Booking) =>
-                setAssignDriverTarget(b)
-              }
+              onAssignDriver={(b) => setAssignDriverTarget(b)}
+              onInspectBooking={(b) => setBookingDetailTarget(b)}
             />
+          )}
+
+          {/* TAB 1A: LIVE / UPCOMING RIDES QUEUE */}
+          {activeModule === 'live-rides' && (
+            <section className="space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h1 className="text-xl font-bold text-[#172033] dark:text-white font-display">
+                    Live & Upcoming Rides Dispatch Board
+                  </h1>
+                  <p className="text-xs text-[#64748B] dark:text-slate-400 mt-0.5">
+                    Active and upcoming customer rides requiring driver assignment, pickup tracking, or trip completion
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSyncBookingDraft((p) => ({
+                        ...p,
+                        bookingId: generateUniqueBookingId(
+                          bookings.map((b) => b.bookingId)
+                        ),
+                      }));
+                      setShowSyncIncomingModal(true);
+                    }}
+                    className="px-3.5 py-2 rounded-lg text-xs font-semibold text-white bg-[#2463EB] hover:bg-blue-700 inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>New Manual Booking</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveModule('control-room')}
+                    className="px-3.5 py-2 rounded-lg text-xs font-semibold text-[#172033] dark:text-slate-200 bg-white dark:bg-slate-800 border border-[#E2E8F0] dark:border-slate-700 cursor-pointer"
+                  >
+                    View All Bookings
+                  </button>
+                </div>
+              </div>
+
+              {liveUpcomingBookings.length === 0 ? (
+                <div className="safar-card p-10 text-center space-y-2">
+                  <Navigation className="w-8 h-8 text-[#64748B] mx-auto" />
+                  <h2 className="text-sm font-bold text-[#172033] dark:text-white">
+                    No Active or Upcoming Rides Right Now
+                  </h2>
+                  <p className="text-xs text-[#64748B] dark:text-slate-400">
+                    New rides booked on safarindiacabs.com automatically appear here in real time from Supabase.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  {liveUpcomingBookings.map((b) => {
+                    const hasDriver = Boolean(b.driverName && b.vehicleNumber);
+                    return (
+                      <div key={b.bookingId} className="safar-card p-5 space-y-3.5">
+                        <div className="flex items-start justify-between gap-3">
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono font-bold text-sm text-[#142B4A] dark:text-white">
+                                {b.bookingId}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
+                                  hasDriver
+                                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800'
+                                    : 'bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800'
+                                }`}
+                              >
+                                {hasDriver ? b.status : 'Awaiting Driver'}
+                              </span>
+                            </div>
+                            <div className="text-sm font-semibold text-[#172033] dark:text-slate-100 mt-1 flex items-center gap-1.5">
+                              <MapPin className="w-3.5 h-3.5 text-[#2463EB] shrink-0" />
+                              <span>
+                                {b.pickupCity} → {b.dropCity}
+                              </span>
+                            </div>
+                            <div className="text-xs text-[#64748B] dark:text-slate-400 font-mono mt-0.5">
+                              {b.pickupDate} · {b.pickupTime} · {b.vehicleCategory} ({b.tripType})
+                            </div>
+                          </div>
+                          <div className="text-right font-mono tabular-nums">
+                            <div className="text-sm font-bold text-[#172033] dark:text-white">
+                              {formatINR(b.totalFare)}
+                            </div>
+                            <div className="text-[11px] text-emerald-700 dark:text-emerald-400">
+                              Paid: {formatINR(b.advancePaid)}
+                            </div>
+                            <div className="text-[11px] text-amber-700 dark:text-amber-400">
+                              Due: {formatINR(b.balanceAmount)}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3 border-t border-[#E2E8F0] dark:border-slate-800 text-xs">
+                          <div>
+                            <div className="text-[11px] text-[#64748B]">Customer</div>
+                            <div className="font-semibold text-[#172033] dark:text-white">
+                              {b.customerName}
+                            </div>
+                            <div className="font-mono text-[#64748B]">
+                              {hasPerm('customers:read_full_pii')
+                                ? b.customerPhone
+                                : maskPhoneNumber(b.customerPhone)}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[11px] text-[#64748B]">Assigned Driver</div>
+                            {hasDriver ? (
+                              <>
+                                <div className="font-semibold text-[#172033] dark:text-white">
+                                  {b.driverName} ({b.vehicleNumber})
+                                </div>
+                                <div className="font-mono text-[#64748B]">
+                                  {b.driverPhone} · {b.vehicleModel}
+                                </div>
+                              </>
+                            ) : (
+                              <div className="font-medium text-amber-700 dark:text-amber-400">
+                                Not assigned yet
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 pt-2">
+                          <button
+                            type="button"
+                            onClick={() => setAssignDriverTarget(b)}
+                            className="px-3 py-1.5 rounded-lg text-xs font-semibold text-white bg-[#142B4A] hover:bg-[#1d3c66] inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <UserPlus className="w-3.5 h-3.5" />
+                            <span>{hasDriver ? 'Update Driver' : 'Assign Driver'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setWhatsAppTarget(b)}
+                            className="px-3 py-1.5 rounded-lg text-xs font-semibold text-white bg-[#0F9D91] hover:bg-teal-700 inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <MessageSquare className="w-3.5 h-3.5" />
+                            <span>WhatsApp</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleStatusChange(b, 'Active')}
+                            className="px-3 py-1.5 rounded-lg text-xs font-semibold text-[#172033] dark:text-slate-200 bg-[#F5F7FB] dark:bg-slate-800 border border-[#E2E8F0] dark:border-slate-700 cursor-pointer"
+                          >
+                            Mark On Trip
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleStatusChange(b, 'Completed')}
+                            className="px-3 py-1.5 rounded-lg text-xs font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 cursor-pointer"
+                          >
+                            Complete Trip
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setBookingDetailTarget(b)}
+                            className="px-3 py-1.5 rounded-lg text-xs font-semibold text-[#2463EB] hover:underline cursor-pointer ml-auto"
+                          >
+                            Full Details
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
           )}
 
           {/* TAB 1: BOOKINGS & DISPATCH TAB */}
@@ -2740,31 +2508,62 @@ function AdminDashboard() {
                   </div>
                 </div>
 
-                {/* Status Filter Pill Tabs: All, Pending Driver, Driver Allotted, Active, Completed, Cancelled */}
-                <div className="flex items-center gap-2 pt-2.5 border-t border-[#E2E8F0] dark:border-slate-800 overflow-x-auto">
-                  {(
-                    [
-                      'All',
-                      'Pending Driver',
-                      'Driver Allotted',
-                      'Active',
-                      'Completed',
-                      'Cancelled',
-                    ] as const
-                  ).map((st) => (
-                    <button
-                      key={st}
-                      type="button"
-                      onClick={() => setStatusFilter(st)}
-                      className={`px-4 py-1.5 text-xs font-extrabold rounded-full transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                        statusFilter === st
-                          ? 'bg-gradient-to-r from-[#181C22] via-[#272D37] to-[#363E4B] text-white shadow-[0_4px_12px_-2px_rgba(24,28,34,0.35)]'
-                          : 'bg-[#F8FAFC] dark:bg-slate-800 text-[#64748B] dark:text-slate-300 border border-[#E2E8F0] dark:border-slate-700 hover:bg-[#F1F3F7] hover:text-[#1E232A] hover:border-[#C4CBD6]'
-                      }`}
+                {/* Status & Payment Filter Tabs */}
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2.5 border-t border-[#E2E8F0] dark:border-slate-800">
+                  <div className="flex items-center gap-1.5 overflow-x-auto">
+                    {(
+                      [
+                        'All',
+                        'Pending Driver',
+                        'Driver Allotted',
+                        'Active',
+                        'Completed',
+                        'Cancelled',
+                      ] as const
+                    ).map((st) => (
+                      <button
+                        key={st}
+                        type="button"
+                        onClick={() => setStatusFilter(st)}
+                        className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          statusFilter === st
+                            ? 'bg-[#142B4A] text-white'
+                            : 'bg-[#F5F7FB] dark:bg-slate-800 text-[#64748B] dark:text-slate-300 border border-[#E2E8F0] dark:border-slate-700 hover:text-[#172033]'
+                        }`}
+                      >
+                        {st}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="text-[11px] font-semibold text-[#64748B]">
+                      Payment:
+                    </span>
+                    <select
+                      value={paymentStatusFilter}
+                      onChange={(e) =>
+                        setPaymentStatusFilter(
+                          e.target.value as typeof paymentStatusFilter
+                        )
+                      }
+                      className="px-2.5 py-1.5 text-xs font-medium bg-[#F5F7FB] dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-700 rounded-lg text-[#172033] dark:text-slate-100"
                     >
-                      {st}
-                    </button>
-                  ))}
+                      <option value="All">All Payments</option>
+                      <option value="Advance Paid">Advance Paid</option>
+                      <option value="Full Paid">Full Paid</option>
+                      <option value="Pending Balance">Pending Balance</option>
+                    </select>
+                    {hasPerm('bookings:cancel') && bookings.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleClearAllBookingsFreshStart}
+                        className="px-2.5 py-1.5 text-xs font-semibold text-red-600 hover:bg-red-50 dark:hover:bg-red-950/50 border border-red-200 dark:border-red-900 rounded-lg cursor-pointer whitespace-nowrap"
+                      >
+                        Clear All
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
 
@@ -3668,6 +3467,7 @@ function AdminDashboard() {
           {activeModule === 'customers' && (
             <CustomersDirectoryModule
               bookings={bookings}
+              canSeeFullPii={hasPerm('customers:read_full_pii')}
               onOpenBillForBooking={(b) => {
                 setBillGeneratorBookingTarget(b);
                 setActiveModule('bill-generator');
@@ -4108,6 +3908,9 @@ function AdminDashboard() {
                   </div>
                 </div>
               </div>
+
+              {/* Server-Backed Fare & Tariff Change History */}
+              <FareChangeHistoryPanel history={fareHistory} />
             </section>
           )}
 
@@ -4442,12 +4245,65 @@ function AdminDashboard() {
             <GatewaysAndApisModule onShowToast={showToast} />
           )}
 
-          {/* TAB 7: SECURITY & APP FILES (AAB / APK) TAB */}
-          {activeModule === 'security-apk' && (
-            <SecurityAndApkModule
+          {/* TAB 6B: CASHFREE PAYMENTS & SERVER VERIFICATION */}
+          {activeModule === 'cashfree-payments' && (
+            <CashfreePaymentsModule
+              bookings={bookings}
+              admin={currentAdmin}
+              onTransactionsUpdated={setCashfreeTransactions}
               onShowToast={showToast}
-              onTriggerPinLockNow={() => setPinLocked(true)}
             />
+          )}
+
+          {/* TAB 6C: NOTIFICATIONS & ALERTS CENTER */}
+          {activeModule === 'notifications' && (
+            <NotificationsCenterModule
+              bookings={bookings}
+              notifications={notifications}
+              onRefreshNotifications={async () => {
+                try {
+                  const res = await adminApi.getNotifications();
+                  setNotifications(res.notifications || []);
+                } catch {
+                  // ignore
+                }
+              }}
+              onSwitchModule={(mod) => setActiveModule(mod as ActiveModule)}
+            />
+          )}
+
+          {/* TAB 6D: ADMIN USERS & ROLE-BASED ACCESS CONTROL (RBAC) */}
+          {activeModule === 'admin-users' && (
+            <AdminUsersAndRolesModule
+              currentAdmin={currentAdmin}
+              onShowToast={showToast}
+            />
+          )}
+
+          {/* TAB 6E: SECURITY & ACTIVITY AUDIT LOGS */}
+          {activeModule === 'security-logs' && (
+            <SecurityAuditLogsModule onShowToast={showToast} />
+          )}
+
+          {/* TAB 6F: ENTERPRISE SECURITY SETTINGS & 2FA */}
+          {activeModule === 'settings' && (
+            <EnterpriseSettingsModule
+              admin={currentAdmin}
+              activeSessions={activeSessions}
+              darkMode={darkMode}
+              onToggleDarkMode={() => setDarkMode((d) => !d)}
+              onAdminUpdated={(updated) => {
+                setCurrentAdmin(updated);
+                void refreshServerSession();
+              }}
+              onRefreshSession={refreshServerSession}
+              onShowToast={showToast}
+            />
+          )}
+
+          {/* TAB 7: ANDROID APP FILES (AAB / APK) TAB */}
+          {activeModule === 'security-apk' && (
+            <SecurityAndApkModule onShowToast={showToast} />
           )}
 
           {/* TAB 8: GST BILLING & CORPORATE ACCOUNTING LOGS */}
@@ -4679,67 +4535,63 @@ function AdminDashboard() {
         </main>
       </div>
 
-      {/* Mobile Bottom Navigation Bar — Frosted White, Silver & Light Sky Blue Surface */}
-      <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md text-[#0F172A] dark:text-white border-t border-[#E2E8F0] dark:border-slate-800 grid grid-cols-5 py-2 px-1 text-xs shadow-[0_-4px_20px_rgba(24,28,34,0.08)]">
+      {/* Mobile Bottom Navigation Bar */}
+      <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white dark:bg-[#111A2E] text-[#172033] dark:text-white border-t border-[#E2E8F0] dark:border-slate-800 grid grid-cols-5 py-2 px-1 text-xs shadow-sm">
         <button
           type="button"
-          onClick={() => setActiveModule('control-room')}
-          className={`flex flex-col items-center gap-1 py-1 rounded-xl ${
+          onClick={() => selectModule('overview-dashboard')}
+          className={`flex flex-col items-center gap-1 py-1 rounded-lg ${
+            activeModule === 'overview-dashboard'
+              ? 'text-[#2463EB] font-semibold bg-blue-50 dark:bg-blue-950/40'
+              : 'text-[#64748B] dark:text-slate-400 font-medium'
+          }`}
+        >
+          <BarChart3 className="w-4 h-4" />
+          <span className="text-[10px] whitespace-nowrap">Overview</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => selectModule('control-room')}
+          className={`flex flex-col items-center gap-1 py-1 rounded-lg ${
             activeModule === 'control-room'
-              ? 'text-[#272D37] font-extrabold bg-[#F1F3F7]'
-              : 'text-[#64748B] dark:text-slate-300 font-bold'
+              ? 'text-[#2463EB] font-semibold bg-blue-50 dark:bg-blue-950/40'
+              : 'text-[#64748B] dark:text-slate-400 font-medium'
           }`}
         >
           <LayoutGrid className="w-4 h-4" />
-          <span className="text-[10px] whitespace-nowrap">Dispatch</span>
+          <span className="text-[10px] whitespace-nowrap">Bookings</span>
         </button>
         <button
           type="button"
-          onClick={() => setActiveModule('bill-generator')}
-          className={`flex flex-col items-center gap-1 py-1 rounded-xl ${
-            activeModule === 'bill-generator'
-              ? 'text-[#272D37] font-extrabold bg-[#F1F3F7]'
-              : 'text-[#64748B] dark:text-slate-300 font-bold'
+          onClick={() => selectModule('live-rides')}
+          className={`flex flex-col items-center gap-1 py-1 rounded-lg ${
+            activeModule === 'live-rides'
+              ? 'text-[#2463EB] font-semibold bg-blue-50 dark:bg-blue-950/40'
+              : 'text-[#64748B] dark:text-slate-400 font-medium'
           }`}
         >
-          <Stamp className="w-4 h-4" />
-          <span className="text-[10px] whitespace-nowrap">Tax Invoice</span>
+          <Navigation className="w-4 h-4" />
+          <span className="text-[10px] whitespace-nowrap">Live Rides</span>
         </button>
         <button
           type="button"
-          onClick={() => setActiveModule('customers')}
-          className={`flex flex-col items-center gap-1 py-1 rounded-xl ${
-            activeModule === 'customers'
-              ? 'text-[#272D37] font-extrabold bg-[#F1F3F7]'
-              : 'text-[#64748B] dark:text-slate-300 font-bold'
+          onClick={() => selectModule('cashfree-payments')}
+          className={`flex flex-col items-center gap-1 py-1 rounded-lg ${
+            activeModule === 'cashfree-payments'
+              ? 'text-[#2463EB] font-semibold bg-blue-50 dark:bg-blue-950/40'
+              : 'text-[#64748B] dark:text-slate-400 font-medium'
           }`}
         >
-          <Users className="w-4 h-4" />
-          <span className="text-[10px] whitespace-nowrap">Customers</span>
+          <CreditCard className="w-4 h-4" />
+          <span className="text-[10px] whitespace-nowrap">Cashfree</span>
         </button>
         <button
           type="button"
-          onClick={() => setActiveModule('gateways-apis')}
-          className={`flex flex-col items-center gap-1 py-1 rounded-xl ${
-            activeModule === 'gateways-apis'
-              ? 'text-[#272D37] font-extrabold bg-[#F1F3F7]'
-              : 'text-[#64748B] dark:text-slate-300 font-bold'
-          }`}
+          onClick={() => setMobileDrawerOpen(true)}
+          className="flex flex-col items-center gap-1 py-1 rounded-lg text-[#64748B] dark:text-slate-400 font-medium"
         >
-          <Globe className="w-4 h-4" />
-          <span className="text-[10px] whitespace-nowrap">Gateways</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveModule('security-apk')}
-          className={`flex flex-col items-center gap-1 py-1 rounded-xl ${
-            activeModule === 'security-apk'
-              ? 'text-[#272D37] font-extrabold bg-[#F1F3F7]'
-              : 'text-[#64748B] dark:text-slate-300 font-bold'
-          }`}
-        >
-          <Package className="w-4 h-4" />
-          <span className="text-[10px] whitespace-nowrap">AAB/APK</span>
+          <Menu className="w-4 h-4" />
+          <span className="text-[10px] whitespace-nowrap">Menu</span>
         </button>
       </nav>
 
@@ -5220,7 +5072,7 @@ function AdminDashboard() {
                       bookingId: cleanId,
                       status: 'Pending',
                       bookingSource: 'Customer Android App',
-                      createdBy: user?.uid || 'customer-live-sync',
+                      createdBy: currentAdmin.username || 'admin-manual-sync',
                     });
                     if (!normalized) return;
 
@@ -5235,13 +5087,19 @@ function AdminDashboard() {
                     ];
                     setBookings(nextList);
                     setShowSyncIncomingModal(false);
+                    void adminApi.logAuditEvent({
+                      action: 'BOOKING_CREATED_MANUAL',
+                      category: 'BOOKING',
+                      recordRef: savedBooking.bookingId,
+                      details: `Created/synced booking ${savedBooking.bookingId} (${savedBooking.pickupCity} → ${savedBooking.dropCity}).`,
+                    });
                     showToast(
                       `Synced customer booking ${savedBooking.bookingId} (${savedBooking.customerName}) to Control Room${
                         syncedToCloud ? ' & Supabase (public.bookings)' : ''
                       }.`
                     );
                   }}
-                  className="px-4 py-2 text-xs font-extrabold text-slate-950 bg-amber-500 hover:bg-amber-400 rounded-xl cursor-pointer shadow-xs"
+                  className="px-4 py-2 text-xs font-semibold text-white bg-[#2463EB] hover:bg-blue-700 rounded-lg cursor-pointer shadow-xs"
                 >
                   Sync Booking to Control Room & Supabase
                 </button>
@@ -5249,6 +5107,22 @@ function AdminDashboard() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* Confirmation Dialog for Sensitive Operations */}
+      {pendingConfirmAction && (
+        <SensitiveActionConfirmModal
+          title={pendingConfirmAction.title}
+          description={pendingConfirmAction.description}
+          confirmLabel={pendingConfirmAction.confirmLabel}
+          danger={pendingConfirmAction.danger}
+          onCancel={() => setPendingConfirmAction(null)}
+          onConfirm={() => {
+            const fn = pendingConfirmAction.onConfirm;
+            setPendingConfirmAction(null);
+            void fn();
+          }}
+        />
       )}
     </div>
   );

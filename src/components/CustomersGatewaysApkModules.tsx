@@ -30,6 +30,7 @@ import {
   invokeAbandonedSearchesCronBatch,
 } from '../lib/bookingSyncService';
 import { supabase } from '../lib/supabase';
+import { maskPhoneNumber, maskEmailAddress } from '../lib/adminApi';
 import firebaseConfig from '../../firebase-applet-config.json';
 import {
   Search,
@@ -61,6 +62,7 @@ import {
  * ========================================================================== */
 interface CustomersDirectoryProps {
   bookings: Booking[];
+  canSeeFullPii?: boolean;
   onOpenBillForBooking: (booking: Booking) => void;
   onOpenWhatsAppForBooking: (booking: Booking) => void;
   onExportCsv: () => void;
@@ -84,6 +86,7 @@ interface AggregatedCustomer {
 
 export const CustomersDirectoryModule: React.FC<CustomersDirectoryProps> = ({
   bookings,
+  canSeeFullPii = true,
   onOpenBillForBooking,
   onOpenWhatsAppForBooking,
   onExportCsv,
@@ -251,10 +254,14 @@ export const CustomersDirectoryModule: React.FC<CustomersDirectoryProps> = ({
                       {c.customerName}
                     </div>
                     <div className="font-mono text-slate-600 dark:text-slate-300 mt-0.5">
-                      {c.customerPhone}
+                      {canSeeFullPii
+                        ? c.customerPhone
+                        : maskPhoneNumber(c.customerPhone)}
                     </div>
                     <div className="text-slate-500 dark:text-slate-400 mt-0.5">
-                      {c.customerEmail}
+                      {canSeeFullPii
+                        ? c.customerEmail
+                        : maskEmailAddress(c.customerEmail)}
                     </div>
                   </td>
 
@@ -312,13 +319,15 @@ export const CustomersDirectoryModule: React.FC<CustomersDirectoryProps> = ({
 
                   <td className="py-3.5 px-4 align-top text-right">
                     <div className="flex flex-wrap items-center justify-end gap-1.5">
-                      <a
-                        href={`tel:${c.customerPhone.replace(/\s+/g, '')}`}
-                        className="px-2.5 py-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 rounded-md font-medium inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        <Phone className="w-3.5 h-3.5" />
-                        <span>Call</span>
-                      </a>
+                      {canSeeFullPii && (
+                        <a
+                          href={`tel:${c.customerPhone.replace(/\s+/g, '')}`}
+                          className="px-2.5 py-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 rounded-md font-medium inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Phone className="w-3.5 h-3.5" />
+                          <span>Call</span>
+                        </a>
+                      )}
 
                       <button
                         type="button"
@@ -986,197 +995,77 @@ export const GatewaysAndApisModule: React.FC<GatewaysAndApisProps> = ({
         </div>
       </div>
 
-      <form
-        onSubmit={handleSaveGateways}
-        className="grid grid-cols-1 lg:grid-cols-3 gap-6"
-      >
-        {/* Card 1: Ola Maps API */}
-        <div className="bg-white dark:bg-slate-900 border-2 border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+        {/* Card 1: Cashfree Payment Gateway (Server-Side Secrets Only) */}
+        <div className="bg-white dark:bg-[#111A2E] border border-[#E2E8F0] dark:border-slate-800 rounded-xl p-5 space-y-3">
           <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
             <div className="flex items-center gap-2">
-              <MapPin className="w-4 h-4 text-emerald-600" />
-              <h2 className="text-sm font-extrabold text-slate-900 dark:text-slate-100 font-display">
-                1. Ola Maps API (Autocomplete & KM)
+              <CreditCard className="w-4 h-4 text-[#2463EB]" />
+              <h2 className="text-sm font-bold text-[#172033] dark:text-slate-100 font-display">
+                1. Cashfree Payment Gateway
               </h2>
             </div>
-            <span className="px-2 py-0.5 text-[11px] font-extrabold bg-emerald-600 text-white rounded-md">
-              Active
+            <span className="text-[11px] font-semibold text-[#0F9D91]">
+              Server-Side Only
             </span>
           </div>
-
-          <div className="space-y-3 text-xs">
-            <div>
-              <label className="block font-bold text-slate-600 dark:text-slate-400 mb-1">
-                Ola Maps API Key
-              </label>
-              <input
-                type="text"
-                value={config.olaMapsApiKey}
-                onChange={(e) =>
-                  setConfig((c) => ({ ...c, olaMapsApiKey: e.target.value }))
-                }
-                className="w-full px-3 py-2 font-mono font-bold bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
-              />
-            </div>
-
-            <div>
-              <label className="block font-bold text-slate-600 dark:text-slate-400 mb-1">
-                Ola Maps Client ID
-              </label>
-              <input
-                type="text"
-                value={config.olaMapsClientId}
-                onChange={(e) =>
-                  setConfig((c) => ({ ...c, olaMapsClientId: e.target.value }))
-                }
-                className="w-full px-3 py-2 font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
-              />
-            </div>
-
-            <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 font-mono text-[11px] space-y-1 text-slate-600 dark:text-slate-400">
-              <div>Autocomplete: {OLA_MAPS_CONFIG.autocompleteEndpoint}</div>
-              <div>Directions: {OLA_MAPS_CONFIG.directionsEndpoint}</div>
-              <div>Distance Matrix: {OLA_MAPS_CONFIG.distanceMatrixEndpoint}</div>
-            </div>
+          <p className="text-xs text-[#64748B] dark:text-slate-400 leading-relaxed">
+            Cashfree credentials (<code className="font-mono">CASHFREE_APP_ID</code>,{' '}
+            <code className="font-mono">CASHFREE_SECRET_KEY</code>,{' '}
+            <code className="font-mono">CASHFREE_WEBHOOK_SECRET</code>) are stored exclusively in server environment variables and never transmitted to the browser.
+          </p>
+          <div className="p-3 rounded-lg bg-[#F5F7FB] dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 font-mono text-[11px] space-y-1 text-slate-600 dark:text-slate-300">
+            <div>Verify API: /api/admin/cashfree/verify-order</div>
+            <div>Webhook: /api/webhooks/cashfree (HMAC-SHA256)</div>
           </div>
         </div>
 
-        {/* Card 2: Razorpay Payment Gateway */}
-        <div className="bg-white dark:bg-slate-900 border-2 border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
+        {/* Card 2: Ola Maps API (Server-Side Proxy) */}
+        <div className="bg-white dark:bg-[#111A2E] border border-[#E2E8F0] dark:border-slate-800 rounded-xl p-5 space-y-3">
           <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
             <div className="flex items-center gap-2">
-              <CreditCard className="w-4 h-4 text-amber-500" />
-              <h2 className="text-sm font-extrabold text-slate-900 dark:text-slate-100 font-display">
-                2. Razorpay 20% Advance Gateway
+              <MapPin className="w-4 h-4 text-[#0F9D91]" />
+              <h2 className="text-sm font-bold text-[#172033] dark:text-slate-100 font-display">
+                2. Ola Maps API (Server Proxy)
               </h2>
             </div>
-            <span className="px-2 py-0.5 text-[11px] font-extrabold bg-emerald-600 text-white rounded-md">
-              Active
+            <span className="text-[11px] font-semibold text-[#0F9D91]">
+              Protected Proxy
             </span>
           </div>
-
-          <div className="space-y-3 text-xs">
-            <div>
-              <label className="block font-bold text-slate-600 dark:text-slate-400 mb-1">
-                Razorpay Key ID (VITE_RAZORPAY_KEY_ID)
-              </label>
-              <input
-                type="text"
-                value={config.razorpayKeyId}
-                onChange={(e) =>
-                  setConfig((c) => ({ ...c, razorpayKeyId: e.target.value }))
-                }
-                className="w-full px-3 py-2 font-mono font-bold bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
-              />
-            </div>
-
-            <div>
-              <label className="block font-bold text-slate-600 dark:text-slate-400 mb-1">
-                Merchant Direct UPI ID
-              </label>
-              <input
-                type="text"
-                value={config.merchantUpiId}
-                onChange={(e) =>
-                  setConfig((c) => ({ ...c, merchantUpiId: e.target.value }))
-                }
-                className="w-full px-3 py-2 font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
-              />
-            </div>
-
-            <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 font-mono text-[11px] space-y-1 text-slate-600 dark:text-slate-400">
-              <div>Create Order: {RAZORPAY_DEFAULT_CONFIG.createOrderEndpoint}</div>
-              <div>Verify Payment: {RAZORPAY_DEFAULT_CONFIG.verifyPaymentEndpoint}</div>
-            </div>
-
-            <label className="flex items-center gap-2 pt-1 cursor-pointer font-bold">
-              <input
-                type="checkbox"
-                checked={config.autoSplitAdvance20Pct}
-                onChange={(e) =>
-                  setConfig((c) => ({
-                    ...c,
-                    autoSplitAdvance20Pct: e.target.checked,
-                  }))
-                }
-                className="rounded border-slate-300 accent-amber-500"
-              />
-              <span className="text-slate-700 dark:text-slate-300">
-                20% Advance Online + 80% Driver Collect Split
-              </span>
-            </label>
+          <p className="text-xs text-[#64748B] dark:text-slate-400 leading-relaxed">
+            Place autocomplete calls route through the authenticated server proxy using{' '}
+            <code className="font-mono">OLA_MAPS_API_KEY</code> on the server, falling back cleanly to the verified Indian highway matrix.
+          </p>
+          <div className="p-3 rounded-lg bg-[#F5F7FB] dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 font-mono text-[11px] space-y-1 text-slate-600 dark:text-slate-300">
+            <div>Proxy: {OLA_MAPS_CONFIG.autocompleteEndpoint}</div>
+            <div>Status: Secrets isolated from client bundle</div>
           </div>
         </div>
 
-        {/* Card 3: Meta WhatsApp Cloud API */}
-        <div className="bg-white dark:bg-slate-900 border-2 border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-4">
+        {/* Card 3: Meta WhatsApp Cloud API (Supabase Edge Function Secrets) */}
+        <div className="bg-white dark:bg-[#111A2E] border border-[#E2E8F0] dark:border-slate-800 rounded-xl p-5 space-y-3">
           <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
             <div className="flex items-center gap-2">
               <MessageSquare className="w-4 h-4 text-emerald-600" />
-              <h2 className="text-sm font-extrabold text-slate-900 dark:text-slate-100 font-display">
+              <h2 className="text-sm font-bold text-[#172033] dark:text-slate-100 font-display">
                 3. Meta WhatsApp Cloud API (v21.0)
               </h2>
             </div>
-            <span className="px-2 py-0.5 text-[11px] font-extrabold bg-emerald-600 text-white rounded-md">
-              Active
+            <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+              Edge Secrets
             </span>
           </div>
-
-          <div className="space-y-3 text-xs">
-            <div>
-              <label className="block font-bold text-slate-600 dark:text-slate-400 mb-1">
-                Phone Number ID (WHATSAPP_PHONE_NUMBER_ID)
-              </label>
-              <input
-                type="text"
-                value={config.whatsappPhoneNumberId}
-                onChange={(e) =>
-                  setConfig((c) => ({
-                    ...c,
-                    whatsappPhoneNumberId: e.target.value,
-                  }))
-                }
-                className="w-full px-3 py-2 font-mono font-bold bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
-              />
-            </div>
-
-            <div>
-              <label className="block font-bold text-slate-600 dark:text-slate-400 mb-1">
-                WhatsApp Business Account ID (WHATSAPP_WABA_ID)
-              </label>
-              <input
-                type="text"
-                value={config.whatsappWabaId}
-                onChange={(e) =>
-                  setConfig((c) => ({ ...c, whatsappWabaId: e.target.value }))
-                }
-                className="w-full px-3 py-2 font-mono font-bold bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
-              />
-            </div>
-
-            <div>
-              <label className="block font-bold text-slate-600 dark:text-slate-400 mb-1">
-                Official Admin WhatsApp Number
-              </label>
-              <input
-                type="text"
-                value={config.whatsappBusinessPhone}
-                onChange={(e) =>
-                  setConfig((c) => ({
-                    ...c,
-                    whatsappBusinessPhone: e.target.value,
-                  }))
-                }
-                className="w-full px-3 py-2 font-mono font-bold bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
-              />
-            </div>
-
-            <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 font-mono text-[10px] break-all text-slate-600 dark:text-slate-400">
-              Endpoint: {WHATSAPP_CLOUD_CONFIG.endpoint}
-            </div>
+          <p className="text-xs text-[#64748B] dark:text-slate-400 leading-relaxed">
+            Template sync, driver dispatch alerts, and abandoned search reminders execute via Supabase Edge Function{' '}
+            <code className="font-mono">whatsapp-service</code> using Supabase Vault secrets.
+          </p>
+          <div className="p-3 rounded-lg bg-[#F5F7FB] dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 font-mono text-[11px] space-y-1 text-slate-600 dark:text-slate-300">
+            <div>Dispatch Helpline: {OFFICIAL_HELPLINE}</div>
+            <div>Edge Route: {WHATSAPP_CLOUD_CONFIG.endpoint}</div>
           </div>
         </div>
-      </form>
+      </div>
     </section>
   );
 };
@@ -1186,12 +1075,11 @@ export const GatewaysAndApisModule: React.FC<GatewaysAndApisProps> = ({
  * ========================================================================== */
 interface SecurityAndApkProps {
   onShowToast: (msg: string) => void;
-  onTriggerPinLockNow: () => void;
+  onTriggerPinLockNow?: () => void;
 }
 
 export const SecurityAndApkModule: React.FC<SecurityAndApkProps> = ({
   onShowToast,
-  onTriggerPinLockNow,
 }) => {
   const [releaseInfo, setReleaseInfo] = useState<AppReleaseInfo>(() => {
     const saved = localStorage.getItem('safar_app_release_info');
@@ -1202,7 +1090,7 @@ export const SecurityAndApkModule: React.FC<SecurityAndApkProps> = ({
     e.preventDefault();
     localStorage.setItem('safar_app_release_info', JSON.stringify(releaseInfo));
     onShowToast(
-      `Saved Security PIN & Android Package (${releaseInfo.packageName}) configuration.`
+      `Saved Android Package (${releaseInfo.packageName}) release metadata.`
     );
   };
 
@@ -1293,21 +1181,12 @@ Firebase App   : ${firebaseConfig.projectId}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100 font-display">
-            Security & Android App Files (AAB / APK / Keystore)
+            Android App Release Files (AAB / APK / Keystore)
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Manage production Android builds for {releaseInfo.packageName}, release keystore SHA-256 fingerprints, brand assets, and Admin Route Security PIN
+            Manage production Android builds for {releaseInfo.packageName}, release keystore SHA-256 fingerprints, and official SafarIndiaCabs brand assets
           </p>
         </div>
-
-        <button
-          type="button"
-          onClick={onTriggerPinLockNow}
-          className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 dark:bg-amber-500 dark:text-slate-950 hover:bg-slate-800 rounded-lg inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-        >
-          <Lock className="w-3.5 h-3.5" />
-          <span>Lock Console with Admin PIN Now</span>
-        </button>
       </div>
 
       {/* Android Production Build Cards (AAB & APK) */}
@@ -1460,7 +1339,7 @@ Firebase App   : ${firebaseConfig.projectId}
           </div>
         </div>
 
-        {/* Admin Security PIN & Package Config Form */}
+        {/* Android Package Release Metadata Form */}
         <form
           onSubmit={handleSaveSecurityConfig}
           className="lg:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4"
@@ -1468,13 +1347,13 @@ Firebase App   : ${firebaseConfig.projectId}
           <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-slate-800">
             <div>
               <div className="text-sm font-bold text-slate-900 dark:text-slate-100 font-display">
-                Admin Route Security PIN & Release Metadata
+                Android Package Release Metadata
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Protect sensitive dispatch & payout controls with a 4-digit Owner Security PIN
+                Admin authentication, 2FA, and session controls are enforced server-side under Settings & Security Logs.
               </p>
             </div>
-            <Lock className="w-4 h-4 text-amber-500" />
+            <ShieldCheck className="w-4 h-4 text-[#0F9D91]" />
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
@@ -1505,43 +1384,6 @@ Firebase App   : ${firebaseConfig.projectId}
                 className="w-full px-3 py-2 font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
               />
             </div>
-
-            <div>
-              <label className="block text-slate-500 dark:text-slate-400 mb-1">
-                4-Digit Owner Security PIN
-              </label>
-              <input
-                type="text"
-                maxLength={6}
-                value={releaseInfo.adminSecurityPin}
-                onChange={(e) =>
-                  setReleaseInfo((r) => ({
-                    ...r,
-                    adminSecurityPin: e.target.value.replace(/\D/g, ''),
-                  }))
-                }
-                className="w-full px-3 py-2 font-mono font-bold bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg"
-              />
-            </div>
-
-            <div className="flex items-end pb-1">
-              <label className="flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={releaseInfo.adminPinEnabled}
-                  onChange={(e) =>
-                    setReleaseInfo((r) => ({
-                      ...r,
-                      adminPinEnabled: e.target.checked,
-                    }))
-                  }
-                  className="rounded border-slate-300"
-                />
-                <span className="text-slate-700 dark:text-slate-300 font-medium">
-                  Require PIN on Console Launch
-                </span>
-              </label>
-            </div>
           </div>
 
           <div className="pt-2 flex items-center justify-between">
@@ -1565,10 +1407,10 @@ Firebase App   : ${firebaseConfig.projectId}
 
             <button
               type="submit"
-              className="px-4 py-2 text-xs font-semibold text-slate-950 bg-amber-500 hover:bg-amber-600 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+              className="px-4 py-2 text-xs font-semibold text-white bg-[#142B4A] hover:bg-[#1e3d68] rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
             >
               <Save className="w-3.5 h-3.5" />
-              <span>Save PIN & Package Settings</span>
+              <span>Save Package Metadata</span>
             </button>
           </div>
         </form>
