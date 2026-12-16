@@ -469,14 +469,16 @@ function AdminDashboard() {
     [currentAdmin]
   );
 
-  const refreshServerSession = useCallback(async () => {
+  const refreshServerSession = useCallback(async (preserveOnError = false) => {
     try {
       const me = await adminApi.getMe();
       setCurrentAdmin(me.admin);
       setActiveSessions(me.activeSessions || []);
     } catch {
-      setCurrentAdmin(null);
-      setActiveSessions([]);
+      if (!preserveOnError) {
+        setCurrentAdmin(null);
+        setActiveSessions([]);
+      }
     } finally {
       setAuthReady(true);
     }
@@ -1549,7 +1551,7 @@ function AdminDashboard() {
         onToggleDarkMode={() => setDarkMode((d) => !d)}
         onAuthenticated={(admin) => {
           setCurrentAdmin(admin);
-          void refreshServerSession();
+          void refreshServerSession(true);
         }}
       />
     );

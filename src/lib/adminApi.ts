@@ -145,6 +145,45 @@ export function clearAuthMemoryTokens() {
   inMemoryCsrfToken = null;
 }
 
+export function extractErrorMessage(payload: unknown, fallback: string): string {
+  if (typeof payload === 'string') {
+    const trimmed = payload.trim();
+    if (!trimmed || /^<!doctype|^<html/i.test(trimmed)) return fallback;
+    return trimmed;
+  }
+  if (payload && typeof payload === 'object') {
+    const record = payload as Record<string, unknown>;
+    if (typeof record.error === 'string' && record.error.trim()) {
+      return record.error.trim();
+    }
+    if (record.error && typeof record.error === 'object') {
+      const nested = record.error as Record<string, unknown>;
+      if (typeof nested.message === 'string' && nested.message.trim()) {
+        return nested.message.trim();
+      }
+      if (typeof nested.code === 'string' && nested.code.trim()) {
+        return `Server error (${nested.code.trim()}). Please try again.`;
+      }
+    }
+    if (typeof record.message === 'string' && record.message.trim()) {
+      return record.message.trim();
+    }
+    if (typeof record.detail === 'string' && record.detail.trim()) {
+      return record.detail.trim();
+    }
+  }
+  return fallback;
+}
+
+export function formatErrorMessage(err: unknown, fallback = 'An unexpected error occurred.'): string {
+  if (err instanceof Error) {
+    const msg = (err.message || '').trim();
+    if (msg && msg !== '[object Object]') return msg;
+    return fallback;
+  }
+  return extractErrorMessage(err, fallback);
+}
+
 async function apiRequest<T>(
   path: string,
   options: {
@@ -167,23 +206,71 @@ async function apiRequest<T>(
     headers['Content-Type'] = 'application/json';
   }
 
-  const res = await fetch(path, {
-    method,
-    headers,
-    credentials: 'include',
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-  });
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      method,
+      headers,
+      credentials: 'include',
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    });
+  } catch {
+    throw new Error(
+      'Unable to reach the admin authentication server. Please check your connection and try again.'
+    );
+  }
 
-  const data = await res.json().catch(() => ({}));
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  const rawText = await res.text().catch(() => '');
+  const trimmedText = rawText.trim();
+  const looksLikeHtml =
+    contentType.includes('text/html') || /^<!doctype|^<html/i.test(trimmedText);
+
+  let data: Record<string, unknown> = {};
+  if (trimmedText && !looksLikeHtml) {
+    try {
+      const parsed = JSON.parse(trimmedText);
+      if (parsed && typeof parsed === 'object') {
+        data = parsed as Record<string, unknown>;
+      }
+    } catch {
+      // Non-JSON plain text body handled below
+    }
+  }
+
   if (!res.ok) {
-    const err = new Error(
-      (data as { error?: string }).error || `Request failed (${res.status})`
-    ) as Error & { status?: number; code?: string; actionRequired?: boolean };
+    const fallbackMessage = looksLikeHtml
+      ? `Admin API endpoint (${path}) is unavailable (HTTP ${res.status}). Ensure backend API routes are deployed and running.`
+      : `Request failed (HTTP ${res.status}).`;
+    const message = extractErrorMessage(
+      Object.keys(data).length > 0 ? data : trimmedText,
+      fallbackMessage
+    );
+    const err = new Error(message) as Error & {
+      status?: number;
+      code?: string;
+      actionRequired?: boolean;
+    };
     err.status = res.status;
-    err.code = (data as { code?: string }).code;
-    err.actionRequired = (data as { actionRequired?: boolean }).actionRequired;
+    const nestedError =
+      data.error && typeof data.error === 'object'
+        ? (data.error as Record<string, unknown>)
+        : null;
+    if (typeof data.code === 'string') {
+      err.code = data.code;
+    } else if (nestedError && typeof nestedError.code === 'string') {
+      err.code = nestedError.code;
+    }
+    err.actionRequired = Boolean(data.actionRequired);
     throw err;
   }
+
+  if (looksLikeHtml) {
+    throw new Error(
+      'Admin API backend did not return JSON. If deployed on a static host, please deploy with Node/Serverless API routes enabled.'
+    );
+  }
+
   return data as T;
 }
 

@@ -196,8 +196,125 @@ export function validatePasswordStrength(password: string): {
 }
 
 /* ============================================================================
- * 2. SESSION TOKENS & HASHING
+ * 2. SESSION TOKENS, SIGNED STATELESS TOKENS & HASHING
  * ========================================================================== */
+const EPHEMERAL_FALLBACK_KEY = crypto.randomBytes(32).toString('hex');
+
+function getSessionSigningKey(): Buffer {
+  const secretMaterial =
+    (process.env.SESSION_SECRET || '').trim() ||
+    (process.env.ADMIN_INITIAL_PASSWORD || '').trim() ||
+    (process.env.CASHFREE_SECRET_KEY || '').trim() ||
+    EPHEMERAL_FALLBACK_KEY;
+  return crypto
+    .createHash('sha256')
+    .update(`safar-admin-hmac-v2:${secretMaterial}`)
+    .digest();
+}
+
+export interface SignedSessionPayload {
+  sid: string;
+  aid: string;
+  u: string;
+  r: AdminRole;
+  iat: number;
+  exp: number;
+  csrf: string;
+  pwOk?: boolean;
+}
+
+export function createSignedSessionToken(payload: SignedSessionPayload): string {
+  const body = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', getSessionSigningKey())
+    .update(`v2.${body}`)
+    .digest('base64url');
+  return `v2.${body}.${sig}`;
+}
+
+export function verifySignedSessionToken(token: string): SignedSessionPayload | null {
+  try {
+    if (!token || !token.startsWith('v2.')) return null;
+    const parts = token.split('.');
+    if (parts.length !== 3) return null;
+    const [, body, providedSig] = parts;
+    if (!body || !providedSig) return null;
+    const expectedSig = crypto
+      .createHmac('sha256', getSessionSigningKey())
+      .update(`v2.${body}`)
+      .digest('base64url');
+    const providedBuf = Buffer.from(providedSig, 'utf8');
+    const expectedBuf = Buffer.from(expectedSig, 'utf8');
+    if (providedBuf.length !== expectedBuf.length) return null;
+    if (!crypto.timingSafeEqual(providedBuf, expectedBuf)) return null;
+
+    const decoded = JSON.parse(
+      Buffer.from(body, 'base64url').toString('utf8')
+    ) as Partial<SignedSessionPayload>;
+    if (
+      typeof decoded.sid !== 'string' ||
+      typeof decoded.aid !== 'string' ||
+      typeof decoded.u !== 'string' ||
+      typeof decoded.r !== 'string' ||
+      typeof decoded.csrf !== 'string' ||
+      typeof decoded.exp !== 'number' ||
+      typeof decoded.iat !== 'number'
+    ) {
+      return null;
+    }
+    if (decoded.exp <= Date.now()) return null;
+    return decoded as SignedSessionPayload;
+  } catch {
+    return null;
+  }
+}
+
+export interface Signed2faChallengePayload {
+  aid: string;
+  u: string;
+  exp: number;
+}
+
+export function createSigned2faChallenge(payload: Signed2faChallengePayload): string {
+  const body = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', getSessionSigningKey())
+    .update(`2fa.${body}`)
+    .digest('base64url');
+  return `2fa.${body}.${sig}`;
+}
+
+export function verifySigned2faChallenge(token: string): Signed2faChallengePayload | null {
+  try {
+    if (!token || !token.startsWith('2fa.')) return null;
+    const parts = token.split('.');
+    if (parts.length !== 3) return null;
+    const [, body, providedSig] = parts;
+    const expectedSig = crypto
+      .createHmac('sha256', getSessionSigningKey())
+      .update(`2fa.${body}`)
+      .digest('base64url');
+    const providedBuf = Buffer.from(providedSig, 'utf8');
+    const expectedBuf = Buffer.from(expectedSig, 'utf8');
+    if (providedBuf.length !== expectedBuf.length) return null;
+    if (!crypto.timingSafeEqual(providedBuf, expectedBuf)) return null;
+    const decoded = JSON.parse(
+      Buffer.from(body, 'base64url').toString('utf8')
+    ) as Partial<Signed2faChallengePayload>;
+    if (
+      typeof decoded.aid !== 'string' ||
+      typeof decoded.u !== 'string' ||
+      typeof decoded.exp !== 'number' ||
+      decoded.exp <= Date.now()
+    ) {
+      return null;
+    }
+    return decoded as Signed2faChallengePayload;
+  } catch {
+    return null;
+  }
+}
+
 export function generateOpaqueToken(bytes = 32): string {
   return crypto.randomBytes(bytes).toString('base64url');
 }

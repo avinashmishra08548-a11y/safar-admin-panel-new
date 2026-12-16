@@ -1,12 +1,13 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import {
-  AdminRole,
+  type AdminRole,
   hashPassword,
   sanitizeAuditMeta,
   sha256Hex,
-} from './security';
+} from './security.ts';
 
 export interface StoredAdminUser {
   id: string;
@@ -100,6 +101,7 @@ interface AdminStoreSchema {
   version: number;
   admins: StoredAdminUser[];
   sessions: StoredAdminSession[];
+  revokedSessionIds: string[];
   auditLogs: AuditLogEntry[];
   notifications: AdminNotification[];
   cashfreeTransactions: CashfreeTransactionRecord[];
@@ -112,13 +114,35 @@ interface AdminStoreSchema {
   };
 }
 
-const DATA_DIR = path.resolve(process.cwd(), '.data');
+function resolveWritableDataDir(): string {
+  const primaryDir = path.resolve(process.cwd(), '.data');
+  try {
+    if (!fs.existsSync(primaryDir)) {
+      fs.mkdirSync(primaryDir, { recursive: true, mode: 0o700 });
+    }
+    fs.accessSync(primaryDir, fs.constants.W_OK);
+    return primaryDir;
+  } catch {
+    const tmpDir = path.join(os.tmpdir(), 'safar-admin-data');
+    try {
+      if (!fs.existsSync(tmpDir)) {
+        fs.mkdirSync(tmpDir, { recursive: true, mode: 0o700 });
+      }
+    } catch {
+      // Fallback to in-memory only if tmp is also restricted
+    }
+    return tmpDir;
+  }
+}
+
+const DATA_DIR = resolveWritableDataDir();
 const STORE_PATH = path.resolve(DATA_DIR, 'admin-store.json');
 
 const DEFAULT_STORE: AdminStoreSchema = {
   version: 1,
   admins: [],
   sessions: [],
+  revokedSessionIds: [],
   auditLogs: [],
   notifications: [],
   cashfreeTransactions: [],
@@ -149,6 +173,9 @@ function ensureStoreFile(): AdminStoreSchema {
       version: parsed.version || 1,
       admins: Array.isArray(parsed.admins) ? parsed.admins : [],
       sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
+      revokedSessionIds: Array.isArray(parsed.revokedSessionIds)
+        ? parsed.revokedSessionIds
+        : [],
       auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
       notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
       cashfreeTransactions: Array.isArray(parsed.cashfreeTransactions)
@@ -185,19 +212,39 @@ function persistStore(): void {
   }
 }
 
+const COMMON_EMAIL_DOMAINS = [
+  'gmail.com',
+  'googlemail.com',
+  'outlook.com',
+  'yahoo.com',
+  'hotmail.com',
+  'icloud.com',
+  'safarindiacabs.com',
+];
+
+function normalizeAdminEmail(rawEmail: string): string {
+  const cleaned = rawEmail.trim().toLowerCase();
+  if (!cleaned || cleaned.includes('@')) return cleaned;
+  for (const domain of COMMON_EMAIL_DOMAINS) {
+    if (cleaned.endsWith(domain) && cleaned.length > domain.length) {
+      const localPart = cleaned.slice(0, -domain.length);
+      return `${localPart}@${domain}`;
+    }
+  }
+  return cleaned;
+}
+
 /**
  * Provision initial OWNER from environment variables if configured (`ADMIN_USERNAME` + `ADMIN_INITIAL_PASSWORD`).
  * Never stores plain-text password; hashes via scrypt and enforces `mustChangePassword = true`.
  */
 export function bootstrapOwnerFromEnvIfConfigured(): void {
   const envUser = (process.env.ADMIN_USERNAME || '').trim().toLowerCase();
-  const envPass = process.env.ADMIN_INITIAL_PASSWORD || '';
-  const envEmail = (
+  const envPass = (process.env.ADMIN_INITIAL_PASSWORD || '').replace(/^[\r\n]+|[\r\n]+$/g, '');
+  const envEmail = normalizeAdminEmail(
     process.env.ADMIN_EMAIL ||
-    (envUser.includes('@') ? envUser : 'owner@safarindiacabs.com')
-  )
-    .trim()
-    .toLowerCase();
+      (envUser.includes('@') ? envUser : 'owner@safarindiacabs.com')
+  );
 
   if (!envUser || !envPass) {
     return;
@@ -207,9 +254,18 @@ export function bootstrapOwnerFromEnvIfConfigured(): void {
     (a) => a.role === 'OWNER' && a.username.toLowerCase() === envUser
   );
 
+  // Repair malformed env-provisioned email (e.g. missing '@' before gmail.com) without touching password
+  if (existingOwner && existingOwner.email && !existingOwner.email.includes('@')) {
+    const repaired = normalizeAdminEmail(existingOwner.email);
+    if (repaired.includes('@')) {
+      existingOwner.email = repaired;
+      persistStore();
+    }
+  }
+
   if (!existingOwner && memoryStore.admins.length === 0) {
     const newOwner: StoredAdminUser = {
-      id: `adm_${crypto.randomBytes(6).toString('hex')}`,
+      id: `adm_env_${sha256Hex(envUser).slice(0, 12)}`,
       username: envUser,
       email: envEmail,
       fullName: 'SafarIndiaCabs Owner',
@@ -321,8 +377,34 @@ export function findSessionByToken(rawToken: string): StoredAdminSession | undef
   return memoryStore.sessions.find((s) => s.tokenHash === tokenHash);
 }
 
+export function markSessionRevoked(sessionId: string): void {
+  if (!sessionId) return;
+  if (!memoryStore.revokedSessionIds.includes(sessionId)) {
+    memoryStore.revokedSessionIds.unshift(sessionId);
+    if (memoryStore.revokedSessionIds.length > 500) {
+      memoryStore.revokedSessionIds = memoryStore.revokedSessionIds.slice(0, 500);
+    }
+    persistStore();
+  }
+}
+
+export function isSessionRevoked(sessionId: string): boolean {
+  return memoryStore.revokedSessionIds.includes(sessionId);
+}
+
 export function revokeSessionsForAdmin(adminId: string, exceptSessionId?: string): number {
   const before = memoryStore.sessions.length;
+  const toRevoke = memoryStore.sessions.filter(
+    (s) => s.adminId === adminId && (!exceptSessionId || s.id !== exceptSessionId)
+  );
+  for (const s of toRevoke) {
+    if (!memoryStore.revokedSessionIds.includes(s.id)) {
+      memoryStore.revokedSessionIds.unshift(s.id);
+    }
+  }
+  if (memoryStore.revokedSessionIds.length > 500) {
+    memoryStore.revokedSessionIds = memoryStore.revokedSessionIds.slice(0, 500);
+  }
   memoryStore.sessions = memoryStore.sessions.filter(
     (s) => s.adminId !== adminId || (exceptSessionId && s.id === exceptSessionId)
   );

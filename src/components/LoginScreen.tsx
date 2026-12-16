@@ -18,7 +18,7 @@ import {
   OFFICIAL_LOGO_URL,
   OFFICIAL_COMPANY_NAME,
 } from '../types/safar';
-import { adminApi, AdminProfile } from '../lib/adminApi';
+import { adminApi, AdminProfile, formatErrorMessage } from '../lib/adminApi';
 
 interface LoginScreenProps {
   darkMode: boolean;
@@ -75,10 +75,13 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         if (!active) return;
         setSetupRequired(Boolean(res.setupRequired));
       })
-      .catch(() => {
+      .catch((err) => {
         if (!active) return;
         setErrorMsg(
-          'Unable to reach the admin authentication server. Please ensure the backend server is running.'
+          formatErrorMessage(
+            err,
+            'Unable to reach the admin authentication server. Please ensure the backend server is running.'
+          )
         );
       })
       .finally(() => {
@@ -121,7 +124,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         onAuthenticated(res.admin);
       }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Authentication failed.');
+      setErrorMsg(formatErrorMessage(err, 'Authentication failed.'));
     } finally {
       setLoading(false);
     }
@@ -148,7 +151,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         onAuthenticated(res.admin);
       }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Invalid verification code.');
+      setErrorMsg(formatErrorMessage(err, 'Invalid verification code.'));
     } finally {
       setLoading(false);
     }
@@ -183,7 +186,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       setSetupConfirmPassword('');
       onAuthenticated(res.admin);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Owner provisioning failed.');
+      setErrorMsg(formatErrorMessage(err, 'Owner provisioning failed.'));
     } finally {
       setLoading(false);
     }

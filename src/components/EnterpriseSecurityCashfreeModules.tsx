@@ -21,6 +21,7 @@ import {
   SecuritySettingsState,
   ServerIntegrationsStatus,
   adminApi,
+  formatErrorMessage,
   maskPhoneNumber,
 } from '../lib/adminApi';
 import {
@@ -72,7 +73,7 @@ export const ForcePasswordChangeModal: React.FC<{
       const res = await adminApi.changePassword(currentPassword, newPassword);
       onPasswordChanged(res.admin);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Password update failed.');
+      setError(formatErrorMessage(err, 'Password update failed.'));
     } finally {
       setLoading(false);
     }
