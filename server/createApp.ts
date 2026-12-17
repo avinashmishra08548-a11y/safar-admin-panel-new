@@ -379,8 +379,12 @@ export function createApiApp(): express.Express {
   });
 
   /* ============================================================================
-   * 1. AUTHENTICATION, ONE-TIME OWNER PROVISIONING & 2FA ENDPOINTS
+   * 1. HEALTH CHECK, AUTHENTICATION, ONE-TIME OWNER PROVISIONING & 2FA ENDPOINTS
    * ========================================================================== */
+  app.get('/api/health', (_req: Request, res: Response) => {
+    res.json({ ok: true, service: 'safar-admin-api' });
+  });
+
   app.get('/api/auth/setup-status', (_req: Request, res: Response) => {
     bootstrapOwnerFromEnvIfConfigured();
     const envConfigured = Boolean(
