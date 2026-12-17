@@ -20,7 +20,6 @@ import {
   sanitizeString,
   clampNumber,
   formatINR,
-  isSampleDemoBooking,
   isSampleDemoDriver,
   normalizeIncomingBooking,
   sortBookingsNewestFirst,
@@ -216,10 +215,7 @@ function loadInitialBookings(): Booking[] {
     if (saved) {
       const parsed = JSON.parse(saved);
       if (Array.isArray(parsed)) {
-        const realOnly = parsed.filter(
-          (b: Booking) => b && !isSampleDemoBooking(b)
-        );
-        const sorted = sortBookingsNewestFirst(realOnly);
+        const sorted = sortBookingsNewestFirst(parsed.filter(Boolean));
         localStorage.setItem('safar_local_bookings', JSON.stringify(sorted));
         return sorted;
       }
@@ -349,6 +345,9 @@ function AdminDashboard() {
     loadInitialSupportTickets
   );
   const [dataLoading, setDataLoading] = useState(false);
+  const [bookingsFetchError, setBookingsFetchError] = useState<string | null>(
+    null
+  );
   const [seedingData, setSeedingData] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [syncingTemplatesHeader, setSyncingTemplatesHeader] = useState(false);
@@ -532,11 +531,14 @@ function AdminDashboard() {
       return;
     }
 
+    setDataLoading(true);
     const unsubRealtimeBookings = subscribeToRealtimeCustomerBookings({
       onBookingsSnapshot: (
         cloudBookings,
         { source, addedBookings, removedBookingIds, isInitialLoad }
       ) => {
+        setBookingsFetchError(null);
+
         if (source === 'supabase-fresh-start-reset') {
           setBookings([]);
           try {
@@ -548,26 +550,26 @@ function AdminDashboard() {
           return;
         }
 
+        const isAuthoritativeFullFetch =
+          source === 'supabase-initial-fetch' ||
+          source === 'supabase-auto-sync' ||
+          source.endsWith('-reconcile');
+
         const removedSet = new Set(removedBookingIds);
 
         setBookings((prev) => {
           const byId = new Map<string, Booking>();
 
-          if (!(isInitialLoad && cloudBookings.length === 0)) {
+          if (!isAuthoritativeFullFetch) {
             prev.forEach((b) => {
-              if (
-                b &&
-                b.bookingId &&
-                !isSampleDemoBooking(b) &&
-                !removedSet.has(b.bookingId)
-              ) {
+              if (b && b.bookingId && !removedSet.has(b.bookingId)) {
                 byId.set(b.bookingId, b);
               }
             });
           }
 
           cloudBookings.forEach((b) => {
-            if (b && b.bookingId && !isSampleDemoBooking(b)) {
+            if (b && b.bookingId) {
               byId.set(b.bookingId, b);
             }
           });
@@ -600,6 +602,10 @@ function AdminDashboard() {
           );
         }
       },
+      onError: (errMsg) => {
+        setBookingsFetchError(errMsg);
+        setDataLoading(false);
+      },
       onDiagnosticChange: (diag) => {
         setFirestoreSyncDiag(diag);
       },
@@ -624,11 +630,11 @@ function AdminDashboard() {
                 String(b.bookingId || b.id || `SIC${2700 + idx}`),
                 b
               );
-              if (norm && !isSampleDemoBooking(norm)) {
+              if (norm) {
                 realOnly.push(norm);
               }
             });
-            setBookings(realOnly);
+            setBookings(sortBookingsNewestFirst(realOnly));
           }
         } catch {
           // ignore
@@ -650,12 +656,12 @@ function AdminDashboard() {
             String(ev.data.booking.bookingId || ''),
             ev.data.booking as Record<string, unknown>
           );
-          if (incoming && !isSampleDemoBooking(incoming)) {
+          if (incoming) {
             setBookings((prev) => {
               const filtered = prev.filter(
                 (b) => b.bookingId !== incoming.bookingId
               );
-              return [incoming, ...filtered];
+              return sortBookingsNewestFirst([incoming, ...filtered]);
             });
           }
         }
@@ -668,24 +674,35 @@ function AdminDashboard() {
     };
   }, []);
 
-  // Actively fetch & sync live customer bookings from Supabase `bookings` table ordered by `created_at` descending
+  // Actively fetch & sync ALL live customer bookings from Supabase `bookings` table ordered by `created_at` DESC
   const handleSeedInitialOperationsData = async () => {
     setSeedingData(true);
     try {
-      const { bookings: supabaseBookings } =
+      const { bookings: supabaseBookings, error } =
         await fetchAllBookingsFromSupabase();
+      if (error) {
+        setBookingsFetchError(error);
+        showToast(`Supabase fetch failed: ${error}`);
+        return;
+      }
+
+      setBookingsFetchError(null);
       const cleanBookings = sortBookingsNewestFirst(
-        supabaseBookings.filter((b) => b && !isSampleDemoBooking(b))
+        supabaseBookings.filter(Boolean)
       );
 
       setBookings(cleanBookings);
-      localStorage.setItem(
-        'safar_local_bookings',
-        JSON.stringify(cleanBookings)
-      );
+      try {
+        localStorage.setItem(
+          'safar_local_bookings',
+          JSON.stringify(cleanBookings)
+        );
+      } catch {
+        // ignore
+      }
 
       showToast(
-        `Supabase Live Stream refreshed (${cleanBookings.length} active customer booking(s) in Control Room).`
+        `Supabase Live Stream refreshed (${cleanBookings.length} booking(s) loaded newest-first).`
       );
     } finally {
       setSeedingData(false);
@@ -2096,6 +2113,44 @@ function AdminDashboard() {
             </div>
           )}
 
+          {/* VISIBLE SUPABASE FETCH ERROR BANNER (NEVER HIDE ERRORS BEHIND AN EMPTY LIST) */}
+          {bookingsFetchError && (
+            <div
+              role="alert"
+              className="p-4 rounded-xl bg-red-50 dark:bg-red-950/60 border-2 border-red-300 dark:border-red-800 text-red-900 dark:text-red-100 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+            >
+              <div className="flex items-start gap-3">
+                <AlertTriangle className="w-5 h-5 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
+                <div className="space-y-1 text-xs">
+                  <div className="font-extrabold text-sm text-red-800 dark:text-red-200">
+                    Unable to Load Live Bookings from Supabase
+                  </div>
+                  <p className="font-medium text-red-700 dark:text-red-300 break-words">
+                    {bookingsFetchError}
+                  </p>
+                  <p className="text-[11px] text-red-600/90 dark:text-red-300/80">
+                    Verify that <code className="font-mono font-bold">SUPABASE_URL</code> (or{' '}
+                    <code className="font-mono font-bold">VITE_SUPABASE_URL</code>) and{' '}
+                    <code className="font-mono font-bold">SUPABASE_SERVICE_ROLE_KEY</code> match
+                    your Customer App&apos;s Supabase project in your server / Vercel environment
+                    variables.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleSeedInitialOperationsData()}
+                disabled={seedingData}
+                className="px-3.5 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shrink-0 cursor-pointer self-start sm:self-center disabled:opacity-60"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${seedingData ? 'animate-spin' : ''}`}
+                />
+                <span>{seedingData ? 'Retrying...' : 'Retry Supabase Sync'}</span>
+              </button>
+            </div>
+          )}
+
           {/* LIVE WHATSAPP-SERVICE EDGE FUNCTION JSON VERIFICATION BOX */}
           {liveEdgeFunctionJson && (
             <section className="safar-card p-5 border-2 border-[#0F9D91] space-y-2.5">
@@ -2579,6 +2634,41 @@ function AdminDashboard() {
                     />
                   ))}
                 </div>
+              ) : bookingsFetchError && bookings.length === 0 ? (
+                <div
+                  role="alert"
+                  className="safar-glass-card p-8 sm:p-10 text-center space-y-4 border-2 border-red-300 dark:border-red-800 bg-red-50/70 dark:bg-red-950/30"
+                >
+                  <div className="w-14 h-14 rounded-2xl bg-red-100 dark:bg-red-900/50 border border-red-300 dark:border-red-700 text-red-600 dark:text-red-300 flex items-center justify-center mx-auto">
+                    <AlertTriangle className="w-6 h-6" />
+                  </div>
+                  <div className="space-y-1.5 max-w-xl mx-auto">
+                    <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-red-100 dark:bg-red-900/60 text-red-800 dark:text-red-200 border border-red-300 dark:border-red-700 text-[11px] font-mono font-extrabold">
+                      <span>SUPABASE CONNECTION ERROR</span>
+                    </div>
+                    <h3 className="text-base sm:text-lg font-extrabold text-red-900 dark:text-red-100 font-display">
+                      Failed to Fetch Bookings from Supabase
+                    </h3>
+                    <p className="text-xs font-semibold text-red-700 dark:text-red-300 break-words">
+                      {bookingsFetchError}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => void handleSeedInitialOperationsData()}
+                      disabled={seedingData}
+                      className="px-4 py-2.5 text-xs font-extrabold text-white bg-red-600 hover:bg-red-700 rounded-xl inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-60"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${seedingData ? 'animate-spin' : ''}`}
+                      />
+                      <span>
+                        {seedingData ? 'Retrying...' : 'Retry Supabase Fetch'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
               ) : filteredBookings.length === 0 ? (
                 <div className="safar-glass-card p-8 sm:p-10 text-center space-y-4">
                   <div className="w-14 h-14 rounded-2xl bg-[#E2E6EE] border border-[#C4CBD6] text-[#1E232A] dark:text-[#64748B] flex items-center justify-center mx-auto shadow-2xs">
@@ -2590,11 +2680,15 @@ function AdminDashboard() {
                         <span className="safar-pulse-ring bg-[#64748B]" />
                         <span className="relative inline-flex rounded-full h-2 w-2 bg-[#272D37]" />
                       </span>
-                      <span>FRESH START READY • 0 OLD BOOKINGS</span>
+                      <span>
+                        {bookings.length === 0
+                          ? 'CONNECTED TO SUPABASE • 0 BOOKINGS'
+                          : 'FILTER ACTIVE • NO MATCHING RIDES'}
+                      </span>
                     </div>
                     <h3 className="text-base sm:text-lg font-extrabold text-[#0F172A] dark:text-slate-100 font-display">
                       {bookings.length === 0
-                        ? 'All Old Bookings Cleared — Ready for New Live Travels Bookings'
+                        ? 'No bookings found in Supabase public.bookings yet'
                         : 'No customer bookings match your current filter'}
                     </h3>
                     <p className="text-xs font-bold text-[#64748B] dark:text-slate-400 max-w-lg mx-auto">
@@ -2715,9 +2809,14 @@ function AdminDashboard() {
                                 {booking.pickupDate} · {booking.pickupTime}
                               </span>
                               <span className="font-extrabold text-sky-800 dark:text-sky-300">
-                                {booking.paymentMode === 'Full Paid'
-                                  ? `100% Paid · ${formatINR(booking.advancePaid)}`
-                                  : `20% Advance Paid · ${formatINR(booking.advancePaid)}`}
+                                {booking.advancePaid <= 0 ||
+                                (booking.rawStatus || '')
+                                  .toUpperCase()
+                                  .includes('UNPAID')
+                                  ? 'Unpaid / Payment Pending'
+                                  : booking.paymentMode === 'Full Paid'
+                                    ? `100% Paid · ${formatINR(booking.advancePaid)}`
+                                    : `20% Advance Paid · ${formatINR(booking.advancePaid)}`}
                               </span>
                             </div>
 
@@ -2728,7 +2827,9 @@ function AdminDashboard() {
                                     ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
                                     : booking.status === 'Cancelled'
                                       ? 'bg-red-50 text-red-800 border-red-200'
-                                      : 'bg-sky-50 text-sky-900 border-sky-200 dark:bg-sky-950/60 dark:text-sky-200'
+                                      : booking.status === 'Pending'
+                                        ? 'bg-amber-50 text-amber-900 border-amber-300 dark:bg-amber-950/60 dark:text-amber-200'
+                                        : 'bg-sky-50 text-sky-900 border-sky-200 dark:bg-sky-950/60 dark:text-sky-200'
                                 }`}
                               >
                                 {isLiveActiveTrip && (
@@ -2737,10 +2838,14 @@ function AdminDashboard() {
                                 <span>
                                   {booking.status === 'Completed'
                                     ? 'Completed'
-                                    : hasDriver ||
-                                        booking.status === 'Driver Allotted'
-                                      ? 'Driver Assigned · Upcoming'
-                                      : 'Confirmed · Upcoming'}
+                                    : booking.status === 'Cancelled'
+                                      ? 'Cancelled'
+                                      : booking.status === 'Pending'
+                                        ? (booking.rawStatus || 'PENDING').toUpperCase()
+                                        : hasDriver ||
+                                            booking.status === 'Driver Allotted'
+                                          ? 'Driver Assigned · Upcoming'
+                                          : 'Confirmed · Upcoming'}
                                 </span>
                               </span>
 
@@ -3073,9 +3178,14 @@ function AdminDashboard() {
                                     {booking.pickupDate} · {booking.pickupTime}
                                   </div>
                                   <div className="font-extrabold text-sky-800 dark:text-sky-300 text-[11px]">
-                                    {booking.paymentMode === 'Full Paid'
-                                      ? `100% Full Paid · ${formatINR(booking.advancePaid)}`
-                                      : `20% Advance Paid · ${formatINR(booking.advancePaid)}`}
+                                    {booking.advancePaid <= 0 ||
+                                    (booking.rawStatus || '')
+                                      .toUpperCase()
+                                      .includes('UNPAID')
+                                      ? 'Unpaid / Payment Pending'
+                                      : booking.paymentMode === 'Full Paid'
+                                        ? `100% Full Paid · ${formatINR(booking.advancePaid)}`
+                                        : `20% Advance Paid · ${formatINR(booking.advancePaid)}`}
                                   </div>
                                   <button
                                     type="button"
@@ -3270,7 +3380,9 @@ function AdminDashboard() {
                                           ? 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/70 dark:text-emerald-300'
                                           : booking.status === 'Cancelled'
                                             ? 'bg-red-50 text-red-800 border-red-200 dark:bg-red-950/70 dark:text-red-300'
-                                            : 'bg-sky-50 text-sky-900 border-sky-200 dark:bg-sky-950/70 dark:text-sky-200'
+                                            : booking.status === 'Pending'
+                                              ? 'bg-amber-50 text-amber-900 border-amber-300 dark:bg-amber-950/70 dark:text-amber-200'
+                                              : 'bg-sky-50 text-sky-900 border-sky-200 dark:bg-sky-950/70 dark:text-sky-200'
                                       }`}
                                     >
                                       {isLiveActiveTrip && (
@@ -3278,10 +3390,14 @@ function AdminDashboard() {
                                       )}
                                       {booking.status === 'Completed'
                                         ? 'Completed'
-                                        : hasDriver ||
-                                            booking.status === 'Driver Allotted'
-                                          ? 'Driver Assigned · Upcoming'
-                                          : 'Confirmed · Upcoming'}
+                                        : booking.status === 'Cancelled'
+                                          ? 'Cancelled'
+                                          : booking.status === 'Pending'
+                                            ? (booking.rawStatus || 'PENDING').toUpperCase()
+                                            : hasDriver ||
+                                                booking.status === 'Driver Allotted'
+                                              ? 'Driver Assigned · Upcoming'
+                                              : 'Confirmed · Upcoming'}
                                     </span>
                                   </div>
 

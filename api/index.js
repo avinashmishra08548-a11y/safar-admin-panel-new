@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
+import { createClient as createSupabaseClient } from '@supabase/supabase-js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -1737,6 +1738,15 @@ app.get('/api/admin/security-settings', requireAuth, requirePermission('settings
       cashfreeWebhookSource,
       googleMapsConfigured: Boolean((process.env.GOOGLE_MAPS_API_KEY || process.env.VITE_GOOGLE_MAPS_API_KEY || '').trim()),
       whatsappServerTokenConfigured: Boolean((process.env.WHATSAPP_ACCESS_TOKEN || '').trim()),
+      supabaseServiceRoleConfigured: Boolean((process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim()),
+      supabaseProjectHost: (() => {
+        try {
+          const u = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
+          return u ? new URL(u).host : '';
+        } catch {
+          return '';
+        }
+      })(),
     },
   });
 });
@@ -1863,6 +1873,302 @@ app.post('/api/admin/google-maps/route', requireAuth, async (req, res) => {
     });
   } catch {
     res.json({ configured: true, fallback: true });
+  }
+});
+
+/* ============================================================================
+ * 4. SERVICE-ROLE SUPABASE BOOKINGS API (BYPASSES RLS, NO HIDDEN FILTERS)
+ * ========================================================================== */
+let cachedSupabaseAdmin = null;
+let cachedSupabaseSig = '';
+
+function getVercelSupabaseAdmin() {
+  const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
+  const serviceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  if (!url || !/^https?:\/\//i.test(url)) {
+    return {
+      client: null,
+      projectHost: '',
+      error: 'Supabase project URL is missing on the server. Set SUPABASE_URL (or VITE_SUPABASE_URL) in Vercel environment variables.',
+      errorCode: 'SUPABASE_URL_MISSING',
+    };
+  }
+  let projectHost = url.replace(/^https?:\/\//i, '');
+  try {
+    projectHost = new URL(url).host;
+  } catch {
+    // keep stripped
+  }
+  if (!serviceRoleKey) {
+    return {
+      client: null,
+      projectHost,
+      error: 'SUPABASE_SERVICE_ROLE_KEY is not configured on the server. Add SUPABASE_SERVICE_ROLE_KEY in Vercel environment variables so the Admin Panel can bypass RLS and load all bookings.',
+      errorCode: 'SUPABASE_SERVICE_ROLE_KEY_MISSING',
+    };
+  }
+  const sig = `${url}|${serviceRoleKey.slice(0, 12)}|${serviceRoleKey.length}`;
+  if (!cachedSupabaseAdmin || cachedSupabaseSig !== sig) {
+    cachedSupabaseAdmin = createSupabaseClient(url, serviceRoleKey, {
+      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+    });
+    cachedSupabaseSig = sig;
+  }
+  return { client: cachedSupabaseAdmin, projectHost, error: null, errorCode: null };
+}
+
+const ALLOWED_BOOKING_COLUMNS = new Set([
+  'booking_id', 'booking_code', 'customer_name', 'customer_phone', 'customer_email', 'customer_gstin',
+  'pickup', 'drop', 'pickup_location', 'drop_location', 'pickup_datetime', 'trip_date', 'trip_time',
+  'trip_type', 'vehicle_type', 'vehicle_model', 'vehicle_number', 'driver_name', 'driver_phone',
+  'total_fare', 'advance_paid', 'remaining_balance', 'balance_due', 'toll_charges', 'state_tax',
+  'base_fare', 'driver_allowance', 'night_charges', 'market_discount', 'gst_amount', 'distance_km',
+  'trip_days', 'per_km_rate', 'payment_mode', 'payment_status', 'status', 'workflow_stage',
+  'booking_source', 'special_instructions', 'internal_notes', 'voucher_code', 'ride_pin',
+  'invoice_number', 'invoice_ready',
+]);
+
+function filterAllowedBookingCols(source, existingRowKeys) {
+  const out = {};
+  if (!source || typeof source !== 'object') return out;
+  for (const [k, v] of Object.entries(source)) {
+    if (!ALLOWED_BOOKING_COLUMNS.has(k) || v === undefined) continue;
+    if (existingRowKeys && !existingRowKeys.has(k)) continue;
+    out[k] = v;
+  }
+  return out;
+}
+
+function sanitizeSearchTerm(raw) {
+  return String(raw || '').trim().replace(/[,()*%\\'"`]/g, '').replace(/\s+/g, ' ').slice(0, 80);
+}
+
+app.get('/api/admin/bookings', requireAuth, requirePermission('bookings:read'), async (_req, res) => {
+  const resolved = getVercelSupabaseAdmin();
+  if (!resolved.client) {
+    res.status(503).json({
+      error: resolved.error,
+      code: resolved.errorCode || 'SUPABASE_NOT_CONFIGURED',
+      projectHost: resolved.projectHost,
+    });
+    return;
+  }
+  try {
+    const { data, error } = await resolved.client
+      .from('bookings')
+      .select('*')
+      .order('created_at', { ascending: false });
+    if (error) {
+      res.status(502).json({
+        error: `Supabase query on public.bookings failed: ${error.message}`,
+        code: error.code || 'SUPABASE_QUERY_ERROR',
+        projectHost: resolved.projectHost,
+      });
+      return;
+    }
+    const list = Array.isArray(data) ? data : [];
+    res.json({
+      bookings: list,
+      count: list.length,
+      source: 'supabase-service-role',
+      projectHost: resolved.projectHost,
+    });
+  } catch (err) {
+    res.status(502).json({
+      error: err instanceof Error ? `Unable to reach Supabase: ${err.message}` : 'Unable to reach Supabase.',
+      code: 'SUPABASE_NETWORK_ERROR',
+      projectHost: resolved.projectHost,
+    });
+  }
+});
+
+app.get('/api/admin/bookings/search', requireAuth, requirePermission('bookings:read'), async (req, res) => {
+  const resolved = getVercelSupabaseAdmin();
+  if (!resolved.client) {
+    res.status(503).json({ error: resolved.error, projectHost: resolved.projectHost });
+    return;
+  }
+  const clean = sanitizeSearchTerm(req.query.q);
+  if (!clean) {
+    res.json({ bookings: [], matchedBy: 'empty', projectHost: resolved.projectHost });
+    return;
+  }
+  const upper = clean.toUpperCase();
+  const digits = clean.replace(/\D/g, '');
+  const candidateIds = Array.from(new Set([clean, upper, digits.length >= 3 ? `SIC${digits.slice(0, 10)}` : ''].filter(Boolean)));
+  try {
+    const byCode = await resolved.client.from('bookings').select('*').in('booking_code', candidateIds).order('created_at', { ascending: false }).limit(10);
+    if (!byCode.error && Array.isArray(byCode.data) && byCode.data.length > 0) {
+      res.json({ bookings: byCode.data, matchedBy: 'booking_code', projectHost: resolved.projectHost });
+      return;
+    }
+    const byId = await resolved.client.from('bookings').select('*').in('booking_id', candidateIds).order('created_at', { ascending: false }).limit(10);
+    if (!byId.error && Array.isArray(byId.data) && byId.data.length > 0) {
+      res.json({ bookings: byId.data, matchedBy: 'booking_id', projectHost: resolved.projectHost });
+      return;
+    }
+    const pattern = `%${clean}%`;
+    let fuzzy = await resolved.client
+      .from('bookings')
+      .select('*')
+      .or(`booking_code.ilike.${pattern},booking_id.ilike.${pattern},customer_phone.ilike.${pattern},customer_name.ilike.${pattern}`)
+      .order('created_at', { ascending: false })
+      .limit(15);
+    if (fuzzy.error) {
+      fuzzy = await resolved.client
+        .from('bookings')
+        .select('*')
+        .or(`customer_phone.ilike.${pattern},customer_name.ilike.${pattern}`)
+        .order('created_at', { ascending: false })
+        .limit(15);
+    }
+    if (fuzzy.error) {
+      res.status(502).json({ error: `Supabase search failed: ${fuzzy.error.message}`, projectHost: resolved.projectHost });
+      return;
+    }
+    res.json({ bookings: Array.isArray(fuzzy.data) ? fuzzy.data : [], matchedBy: 'field-query', projectHost: resolved.projectHost });
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : 'Supabase search failed.', projectHost: resolved.projectHost });
+  }
+});
+
+async function handleUpsertBookingVercel(req, res, forcedIdentifier) {
+  const actor = req.adminUser;
+  const resolved = getVercelSupabaseAdmin();
+  if (!resolved.client) {
+    res.status(503).json({ error: resolved.error });
+    return;
+  }
+  const body = req.body || {};
+  const canonicalId = String(forcedIdentifier || body.canonicalId || '').trim();
+  const rawRowId = body.rawRowId;
+  const fields = typeof body.fields === 'object' && body.fields ? body.fields : (forcedIdentifier ? body : {});
+  if (!canonicalId && (rawRowId === undefined || rawRowId === null)) {
+    res.status(400).json({ error: 'Booking identifier (canonicalId or rawRowId) is required.' });
+    return;
+  }
+  const client = resolved.client;
+  const safeFields = filterAllowedBookingCols(fields);
+  const updateMatched = async (col, val, existingRow) => {
+    const patch = filterAllowedBookingCols(safeFields, new Set(Object.keys(existingRow)));
+    if (Object.keys(patch).length === 0) return { data: existingRow, error: null };
+    const { data, error } = await client.from('bookings').update(patch).eq(col, val).select('*').limit(1);
+    if (error) return { data: null, error };
+    return { data: Array.isArray(data) && data.length > 0 ? data[0] : existingRow, error: null };
+  };
+
+  try {
+    if (rawRowId !== undefined && rawRowId !== null && String(rawRowId).trim() !== '') {
+      const byPk = await client.from('bookings').select('*').eq('id', rawRowId).limit(1);
+      if (!byPk.error && Array.isArray(byPk.data) && byPk.data.length > 0) {
+        const u = await updateMatched('id', rawRowId, byPk.data[0]);
+        if (u.error) { res.status(502).json({ error: `Failed to update booking in Supabase: ${u.error.message}` }); return; }
+        appendAuditLog({ actorId: actor.id, actorUsername: actor.username, actorRole: actor.role, action: 'BOOKING_UPDATED_SUPABASE', category: 'BOOKING', recordRef: canonicalId || String(rawRowId), result: 'SUCCESS', ip: getClientIp(req), details: `Service-role updated booking ${canonicalId || rawRowId}.` });
+        res.json({ ok: true, operation: 'updated', booking: u.data });
+        return;
+      }
+    }
+    if (canonicalId) {
+      const byCode = await client.from('bookings').select('*').eq('booking_code', canonicalId).limit(1);
+      if (!byCode.error && Array.isArray(byCode.data) && byCode.data.length > 0) {
+        const u = await updateMatched('booking_code', canonicalId, byCode.data[0]);
+        if (u.error) { res.status(502).json({ error: `Failed to update booking in Supabase: ${u.error.message}` }); return; }
+        appendAuditLog({ actorId: actor.id, actorUsername: actor.username, actorRole: actor.role, action: 'BOOKING_UPDATED_SUPABASE', category: 'BOOKING', recordRef: canonicalId, result: 'SUCCESS', ip: getClientIp(req), details: `Service-role updated booking ${canonicalId}.` });
+        res.json({ ok: true, operation: 'updated', booking: u.data });
+        return;
+      }
+      const byId = await client.from('bookings').select('*').eq('booking_id', canonicalId).limit(1);
+      if (!byId.error && Array.isArray(byId.data) && byId.data.length > 0) {
+        const u = await updateMatched('booking_id', canonicalId, byId.data[0]);
+        if (u.error) { res.status(502).json({ error: `Failed to update booking in Supabase: ${u.error.message}` }); return; }
+        appendAuditLog({ actorId: actor.id, actorUsername: actor.username, actorRole: actor.role, action: 'BOOKING_UPDATED_SUPABASE', category: 'BOOKING', recordRef: canonicalId, result: 'SUCCESS', ip: getClientIp(req), details: `Service-role updated booking ${canonicalId}.` });
+        res.json({ ok: true, operation: 'updated', booking: u.data });
+        return;
+      }
+    }
+    const primaryInsert = filterAllowedBookingCols(body.insertCustomerAppRow || safeFields);
+    const ins1 = await client.from('bookings').insert([primaryInsert]).select('*').limit(1);
+    if (!ins1.error) {
+      appendAuditLog({ actorId: actor.id, actorUsername: actor.username, actorRole: actor.role, action: 'BOOKING_CREATED_SUPABASE', category: 'BOOKING', recordRef: canonicalId || 'BOOKING', result: 'SUCCESS', ip: getClientIp(req), details: `Service-role inserted booking ${canonicalId}.` });
+      res.status(201).json({ ok: true, operation: 'inserted', booking: Array.isArray(ins1.data) && ins1.data[0] ? ins1.data[0] : primaryInsert });
+      return;
+    }
+    if (body.insertLegacyRow) {
+      const fallbackInsert = filterAllowedBookingCols(body.insertLegacyRow);
+      const ins2 = await client.from('bookings').insert([fallbackInsert]).select('*').limit(1);
+      if (!ins2.error) {
+        appendAuditLog({ actorId: actor.id, actorUsername: actor.username, actorRole: actor.role, action: 'BOOKING_CREATED_SUPABASE', category: 'BOOKING', recordRef: canonicalId || 'BOOKING', result: 'SUCCESS', ip: getClientIp(req), details: `Service-role inserted booking ${canonicalId}.` });
+        res.status(201).json({ ok: true, operation: 'inserted', booking: Array.isArray(ins2.data) && ins2.data[0] ? ins2.data[0] : fallbackInsert });
+        return;
+      }
+      res.status(502).json({ error: `Failed to insert booking into Supabase: ${ins2.error.message}` });
+      return;
+    }
+    res.status(502).json({ error: `Failed to insert booking into Supabase: ${ins1.error.message}` });
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : 'Supabase write failed.' });
+  }
+}
+
+app.post('/api/admin/bookings', requireAuth, requirePermission('bookings:write'), (req, res) => {
+  void handleUpsertBookingVercel(req, res, '');
+});
+
+app.patch('/api/admin/bookings/:identifier', requireAuth, requirePermission('bookings:write'), (req, res) => {
+  void handleUpsertBookingVercel(req, res, String(req.params.identifier || '').trim());
+});
+
+app.delete('/api/admin/bookings/:identifier', requireAuth, requirePermission('bookings:cancel'), async (req, res) => {
+  const actor = req.adminUser;
+  const resolved = getVercelSupabaseAdmin();
+  if (!resolved.client) {
+    res.status(503).json({ error: resolved.error });
+    return;
+  }
+  const identifier = String(req.params.identifier || '').trim();
+  if (!identifier) {
+    res.status(400).json({ error: 'Booking identifier is required.' });
+    return;
+  }
+  try {
+    for (const col of ['booking_code', 'booking_id', 'id']) {
+      const { data, error } = await resolved.client.from('bookings').delete().eq(col, identifier).select('*');
+      if (!error && Array.isArray(data) && data.length > 0) break;
+    }
+    appendAuditLog({ actorId: actor.id, actorUsername: actor.username, actorRole: actor.role, action: 'BOOKING_DELETED_SUPABASE', category: 'BOOKING', recordRef: identifier, result: 'SUCCESS', ip: getClientIp(req), details: `Service-role deleted booking ${identifier}.` });
+    res.json({ ok: true, deleted: true });
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : 'Supabase delete failed.' });
+  }
+});
+
+app.post('/api/admin/bookings/clear-all', requireAuth, requirePermission('bookings:cancel'), async (req, res) => {
+  const actor = req.adminUser;
+  if (actor.role !== 'OWNER') {
+    res.status(403).json({ error: 'Only the OWNER can bulk-clear all bookings.' });
+    return;
+  }
+  const resolved = getVercelSupabaseAdmin();
+  if (!resolved.client) {
+    res.status(503).json({ error: resolved.error });
+    return;
+  }
+  try {
+    const { data, error } = await resolved.client.from('bookings').select('*');
+    if (error) {
+      res.status(502).json({ error: `Failed to read bookings before clearing: ${error.message}` });
+      return;
+    }
+    const list = Array.isArray(data) ? data : [];
+    for (const r of list) {
+      if (r.id !== undefined && r.id !== null) await resolved.client.from('bookings').delete().eq('id', r.id);
+      else if (r.booking_code) await resolved.client.from('bookings').delete().eq('booking_code', String(r.booking_code));
+      else if (r.booking_id) await resolved.client.from('bookings').delete().eq('booking_id', String(r.booking_id));
+    }
+    appendAuditLog({ actorId: actor.id, actorUsername: actor.username, actorRole: actor.role, action: 'BOOKINGS_CLEARED_SUPABASE', category: 'BOOKING', recordRef: 'ALL_BOOKINGS', result: 'SUCCESS', ip: getClientIp(req), details: `Service-role cleared ${list.length} row(s) from public.bookings.` });
+    res.json({ ok: true, deletedCount: list.length });
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to clear bookings.' });
   }
 });
 

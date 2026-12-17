@@ -1363,7 +1363,8 @@ export function normalizeIncomingBooking(
       ? 'Full Paid'
       : '20% Advance';
 
-  const rawStatus = String(raw.status || 'Confirmed').toLowerCase();
+  const rawStatusOriginal = String(raw.status ?? '').trim();
+  const rawStatus = rawStatusOriginal.toLowerCase();
   const hasDriverAssigned = Boolean(
     (raw.driver_name || raw.driverName) &&
       (raw.vehicle_number || raw.vehicleNumber)
@@ -1383,11 +1384,17 @@ export function normalizeIncomingBooking(
             rawStatus.includes('ready') ||
             rawStatus.includes('trip')
           ? 'Active'
-          : rawStatus.includes('confirm')
-            ? hasDriverAssigned
-              ? 'Driver Allotted'
-              : 'Confirmed'
-            : 'Pending';
+          : rawStatus.includes('unpaid') ||
+              rawStatus.includes('pending') ||
+              rawStatus.includes('created') ||
+              rawStatus.includes('initiated') ||
+              !rawStatus
+            ? 'Pending'
+            : rawStatus.includes('confirm') || rawStatus.includes('paid')
+              ? hasDriverAssigned
+                ? 'Driver Allotted'
+                : 'Confirmed'
+              : 'Pending';
 
   const createdAtVal =
     (raw.created_at as string) || (raw.createdAt as Timestamp | string) || null;
@@ -1492,19 +1499,19 @@ export function normalizeIncomingBooking(
       rawPickupDatetime || `${pickupDate} · ${pickupTime}`.trim(),
     vehicleTypeRaw: descriptiveVehicle,
     rawStatus: String(
-      raw.status ||
+      rawStatusOriginal ||
         (status === 'Driver Allotted'
           ? 'DRIVER_ASSIGNED'
           : status === 'Completed'
             ? 'COMPLETED'
-            : 'CONFIRMED')
+            : status === 'Confirmed'
+              ? 'CONFIRMED'
+              : status === 'Cancelled'
+                ? 'CANCELLED'
+                : 'PENDING')
     ).trim(),
     rawSupabaseRow: { ...raw },
   };
-
-  if (isSampleDemoBooking(normalized)) {
-    return null;
-  }
 
   return normalized;
 }

@@ -42,6 +42,14 @@ import {
   saveStore,
   upsertCashfreeTransaction,
 } from './store.ts';
+import {
+  clearAllBookingsAdmin,
+  deleteBookingAdmin,
+  fetchAllBookingsAdmin,
+  getSupabaseAdminConfigStatus,
+  searchBookingsAdmin,
+  upsertBookingAdmin,
+} from './supabaseAdmin.ts';
 
 const SESSION_COOKIE_NAME = 'safar_admin_sid';
 const SESSION_MAX_AGE_MS = 8 * 60 * 60 * 1000; // 8 hours
@@ -1559,6 +1567,8 @@ export function createApiApp(): express.Express {
           whatsappServerTokenConfigured: Boolean(
             (process.env.WHATSAPP_ACCESS_TOKEN || '').trim()
           ),
+          supabaseServiceRoleConfigured: getSupabaseAdminConfigStatus().serviceRoleConfigured,
+          supabaseProjectHost: getSupabaseAdminConfigStatus().projectHost,
         },
       });
     }
@@ -1854,6 +1864,227 @@ export function createApiApp(): express.Express {
       } catch {
         res.json({ configured: true, fallback: true });
       }
+    }
+  );
+
+  /* ============================================================================
+   * 7. SERVICE-ROLE SUPABASE BOOKINGS API (BYPASSES RLS, NO HIDDEN FILTERS)
+   *    Strictly queries the Customer App's Supabase `bookings` table newest-first.
+   * ========================================================================== */
+  app.get(
+    '/api/admin/bookings',
+    requireAuth,
+    requirePermission('bookings:read'),
+    async (_req: AuthenticatedRequest, res: Response) => {
+      const result = await fetchAllBookingsAdmin();
+      if (result.error) {
+        res.status(result.httpStatus).json({
+          error: result.error,
+          code: result.errorCode || 'SUPABASE_FETCH_ERROR',
+          projectHost: result.projectHost,
+        });
+        return;
+      }
+      res.json({
+        bookings: result.bookings,
+        count: result.bookings.length,
+        source: 'supabase-service-role',
+        projectHost: result.projectHost,
+      });
+    }
+  );
+
+  app.get(
+    '/api/admin/bookings/search',
+    requireAuth,
+    requirePermission('bookings:read'),
+    async (req: AuthenticatedRequest, res: Response) => {
+      const q = String(req.query.q || '').trim();
+      const result = await searchBookingsAdmin(q);
+      if (result.error) {
+        res.status(result.httpStatus).json({
+          error: result.error,
+          projectHost: result.projectHost,
+        });
+        return;
+      }
+      res.json({
+        bookings: result.bookings,
+        matchedBy: result.matchedBy,
+        projectHost: result.projectHost,
+      });
+    }
+  );
+
+  app.post(
+    '/api/admin/bookings',
+    requireAuth,
+    requirePermission('bookings:write'),
+    async (req: AuthenticatedRequest, res: Response) => {
+      const actor = req.adminUser!;
+      const body = (req.body || {}) as {
+        rawRowId?: string | number | null;
+        canonicalId?: string;
+        fields?: Record<string, unknown>;
+        insertCustomerAppRow?: Record<string, unknown>;
+        insertLegacyRow?: Record<string, unknown>;
+      };
+
+      const canonicalId = String(body.canonicalId || '').trim();
+      if (!canonicalId && (body.rawRowId === undefined || body.rawRowId === null)) {
+        res.status(400).json({ error: 'Booking identifier (canonicalId or rawRowId) is required.' });
+        return;
+      }
+
+      const result = await upsertBookingAdmin({
+        rawRowId: body.rawRowId,
+        canonicalId,
+        fields: typeof body.fields === 'object' && body.fields ? body.fields : {},
+        insertCustomerAppRow:
+          typeof body.insertCustomerAppRow === 'object' && body.insertCustomerAppRow
+            ? body.insertCustomerAppRow
+            : undefined,
+        insertLegacyRow:
+          typeof body.insertLegacyRow === 'object' && body.insertLegacyRow
+            ? body.insertLegacyRow
+            : undefined,
+      });
+
+      if (result.error) {
+        res.status(result.httpStatus).json({ error: result.error });
+        return;
+      }
+
+      appendAuditLog({
+        actorId: actor.id,
+        actorUsername: actor.username,
+        actorRole: actor.role,
+        action: result.operation === 'inserted' ? 'BOOKING_CREATED_SUPABASE' : 'BOOKING_UPDATED_SUPABASE',
+        category: 'BOOKING',
+        recordRef: canonicalId || String(body.rawRowId || 'BOOKING'),
+        result: 'SUCCESS',
+        ip: getClientIp(req),
+        details: `Service-role ${result.operation} booking ${canonicalId || body.rawRowId} in public.bookings.`,
+      });
+
+      res.status(result.httpStatus).json({
+        ok: true,
+        operation: result.operation,
+        booking: result.booking,
+      });
+    }
+  );
+
+  app.patch(
+    '/api/admin/bookings/:identifier',
+    requireAuth,
+    requirePermission('bookings:write'),
+    async (req: AuthenticatedRequest, res: Response) => {
+      const actor = req.adminUser!;
+      const identifier = String(req.params.identifier || '').trim();
+      if (!identifier) {
+        res.status(400).json({ error: 'Booking identifier is required.' });
+        return;
+      }
+      const body = (req.body || {}) as {
+        rawRowId?: string | number | null;
+        fields?: Record<string, unknown>;
+      };
+      const fields =
+        typeof body.fields === 'object' && body.fields
+          ? body.fields
+          : (req.body as Record<string, unknown>) || {};
+
+      const result = await upsertBookingAdmin({
+        rawRowId: body.rawRowId,
+        canonicalId: identifier,
+        fields,
+      });
+
+      if (result.error) {
+        res.status(result.httpStatus).json({ error: result.error });
+        return;
+      }
+
+      appendAuditLog({
+        actorId: actor.id,
+        actorUsername: actor.username,
+        actorRole: actor.role,
+        action: 'BOOKING_PATCHED_SUPABASE',
+        category: 'BOOKING',
+        recordRef: identifier,
+        result: 'SUCCESS',
+        ip: getClientIp(req),
+        details: `Service-role updated booking ${identifier} in public.bookings.`,
+      });
+
+      res.json({
+        ok: true,
+        operation: result.operation,
+        booking: result.booking,
+      });
+    }
+  );
+
+  app.delete(
+    '/api/admin/bookings/:identifier',
+    requireAuth,
+    requirePermission('bookings:cancel'),
+    async (req: AuthenticatedRequest, res: Response) => {
+      const actor = req.adminUser!;
+      const identifier = String(req.params.identifier || '').trim();
+      const result = await deleteBookingAdmin(identifier);
+      if (result.error) {
+        res.status(result.httpStatus).json({ error: result.error });
+        return;
+      }
+
+      appendAuditLog({
+        actorId: actor.id,
+        actorUsername: actor.username,
+        actorRole: actor.role,
+        action: 'BOOKING_DELETED_SUPABASE',
+        category: 'BOOKING',
+        recordRef: identifier,
+        result: 'SUCCESS',
+        ip: getClientIp(req),
+        details: `Service-role deleted booking ${identifier} from public.bookings.`,
+      });
+
+      res.json({ ok: true, deleted: result.deleted });
+    }
+  );
+
+  app.post(
+    '/api/admin/bookings/clear-all',
+    requireAuth,
+    requirePermission('bookings:cancel'),
+    async (req: AuthenticatedRequest, res: Response) => {
+      const actor = req.adminUser!;
+      if (actor.role !== 'OWNER') {
+        res.status(403).json({ error: 'Only the OWNER can bulk-clear all bookings.' });
+        return;
+      }
+
+      const result = await clearAllBookingsAdmin();
+      if (result.error) {
+        res.status(result.httpStatus).json({ error: result.error });
+        return;
+      }
+
+      appendAuditLog({
+        actorId: actor.id,
+        actorUsername: actor.username,
+        actorRole: actor.role,
+        action: 'BOOKINGS_CLEARED_SUPABASE',
+        category: 'BOOKING',
+        recordRef: 'ALL_BOOKINGS',
+        result: 'SUCCESS',
+        ip: getClientIp(req),
+        details: `Service-role cleared ${result.deletedCount} row(s) from public.bookings.`,
+      });
+
+      res.json({ ok: true, deletedCount: result.deletedCount });
     }
   );
 

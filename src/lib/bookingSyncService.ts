@@ -1,9 +1,9 @@
 import { supabase, SUPABASE_URL, SupabaseBookingRow } from './supabase';
+import { adminApi, formatErrorMessage } from './adminApi';
 import {
   Booking,
   BLUEPRINT_CONSTRAINTS,
   clampNumber,
-  isSampleDemoBooking,
   normalizeIncomingBooking,
   sanitizeString,
   sortBookingsNewestFirst,
@@ -177,59 +177,53 @@ export function buildSupabaseBookingRow(booking: Booking): SupabaseBookingRow {
 }
 
 /**
- * Fetches all bookings from Supabase `bookings` table ordered by `created_at` descending.
+ * Fetches ALL bookings from the Supabase `bookings` table ordered by `created_at` DESC
+ * via the authenticated server-side service-role API route (`/api/admin/bookings`)
+ * so RLS never blocks reading bookings and NO hidden status filters are applied.
  */
 export async function fetchAllBookingsFromSupabase(): Promise<{
   bookings: Booking[];
   error: string | null;
+  projectHost?: string;
 }> {
   try {
-    const { data, error } = await supabase
-      .from('bookings')
-      .select('*')
-      .order('created_at', { ascending: false });
-
-    if (error) {
-      console.warn('[SafarIndiaCabs Supabase] Fetch warning:', error.message);
-      return { bookings: [], error: error.message };
-    }
+    const res = await adminApi.getBookings();
+    const rawRows = Array.isArray(res.bookings) ? res.bookings : [];
 
     const list: Booking[] = [];
-    if (Array.isArray(data)) {
-      data.forEach((row: Record<string, unknown>, idx: number) => {
-        const docId = String(
-          row.booking_code || row.booking_id || row.id || `SIC${2625 + idx}`
-        );
-        const norm = normalizeIncomingBooking(
-          docId,
-          row,
-          'supabase:public.bookings'
-        );
-        if (norm) {
-          if (isSampleDemoBooking(norm)) {
-            deleteBookingFromSupabase(norm.bookingId).catch(() => {});
-          } else {
-            list.push(norm);
-          }
-        }
-      });
-    }
+    rawRows.forEach((row: Record<string, unknown>, idx: number) => {
+      const docId = String(
+        row.booking_code || row.booking_id || row.id || `SIC${2625 + idx}`
+      );
+      const norm = normalizeIncomingBooking(
+        docId,
+        row,
+        'supabase:public.bookings'
+      );
+      if (norm) {
+        list.push(norm);
+      }
+    });
 
     return {
       bookings: sortBookingsNewestFirst(list),
       error: null,
+      projectHost: res.projectHost,
     };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    console.warn('[SafarIndiaCabs Supabase] Network/fetch error:', msg);
+    const msg = formatErrorMessage(
+      err,
+      'Failed to fetch bookings from Supabase.'
+    );
+    console.warn('[SafarIndiaCabs Supabase] Service-role fetch error:', msg);
     return { bookings: [], error: msg };
   }
 }
 
 /**
  * Subscribes in real time to Supabase `public:bookings` (`postgres_changes`) and fetches initial
- * rows ordered by `created_at` descending so new customer bookings, driver allotments, toll/state tax
- * updates, and status changes reflect immediately without page reload.
+ * rows via the service-role API ordered by `created_at` DESC so every new ride (including
+ * `PENDING` and `UNPAID`) pops up automatically without manual refresh.
  */
 export function subscribeToRealtimeCustomerBookings(options: {
   onBookingsSnapshot: (
@@ -241,15 +235,18 @@ export function subscribeToRealtimeCustomerBookings(options: {
       isInitialLoad: boolean;
     }
   ) => void;
+  onError?: (errorMessage: string | null) => void;
   onDiagnosticChange?: (diag: FirestoreSyncDiagnosticState) => void;
 }): () => void {
   const liveBookingsById = new Map<string, Booking>();
   let isDisposed = false;
+  let hasCompletedInitialLoad = false;
+  let refetchTimer: ReturnType<typeof setTimeout> | null = null;
 
   let diagState: FirestoreSyncDiagnosticState = {
     status: 'connecting',
     activeCollection: PRIMARY_BOOKINGS_COLLECTION,
-    activeDatabase: SUPABASE_URL.replace('https://', ''),
+    activeDatabase: SUPABASE_URL.replace(/^https?:\/\//, ''),
     totalCloudDocs: 0,
     lastSyncedAt: null,
     lastErrorCode: null,
@@ -279,6 +276,7 @@ export function subscribeToRealtimeCustomerBookings(options: {
     const sorted = sortBookingsNewestFirst(
       Array.from(liveBookingsById.values())
     );
+    options.onError?.(null);
     emitDiagnostics({
       status: 'live',
       totalCloudDocs: sorted.length,
@@ -298,29 +296,67 @@ export function subscribeToRealtimeCustomerBookings(options: {
     });
   };
 
-  // 1. Initial Fetch from Supabase `bookings` ordered by `created_at` descending
-  (async () => {
-    const { bookings: initialRows, error } =
+  const syncFromServiceRoleApi = async (
+    source: string,
+    isInitialLoad: boolean
+  ) => {
+    const { bookings: freshRows, error, projectHost } =
       await fetchAllBookingsFromSupabase();
 
     if (isDisposed) return;
 
+    if (projectHost) {
+      diagState.activeDatabase = projectHost;
+    }
+
     if (error) {
+      options.onError?.(error);
       emitDiagnostics({
         status: 'permission-error',
-        lastErrorCode: 'SUPABASE_QUERY_ERROR',
+        lastErrorCode: 'SUPABASE_FETCH_ERROR',
         lastErrorMessage: error,
       });
       return;
     }
 
-    initialRows.forEach((b) => {
-      if (!isSampleDemoBooking(b)) {
-        liveBookingsById.set(b.bookingId, b);
+    const previousIds = new Set(liveBookingsById.keys());
+    const freshIds = new Set<string>();
+    const newlyAdded: Booking[] = [];
+
+    freshRows.forEach((b) => {
+      freshIds.add(b.bookingId);
+      if (hasCompletedInitialLoad && !previousIds.has(b.bookingId)) {
+        newlyAdded.push(b);
       }
     });
-    emitCurrentSnapshot('supabase-initial-fetch', [], [], true);
-  })();
+
+    const removedIds: string[] = [];
+    previousIds.forEach((oldId) => {
+      if (!freshIds.has(oldId)) {
+        removedIds.push(oldId);
+      }
+    });
+
+    liveBookingsById.clear();
+    freshRows.forEach((b) => {
+      liveBookingsById.set(b.bookingId, b);
+    });
+
+    hasCompletedInitialLoad = true;
+    emitCurrentSnapshot(source, newlyAdded, removedIds, isInitialLoad);
+  };
+
+  const scheduleServiceRoleRefetch = (source: string) => {
+    if (isDisposed) return;
+    if (refetchTimer) clearTimeout(refetchTimer);
+    refetchTimer = setTimeout(() => {
+      refetchTimer = null;
+      void syncFromServiceRoleApi(source, false);
+    }, 350);
+  };
+
+  // 1. Initial Fetch from Supabase `bookings` via service-role API ordered by `created_at` DESC
+  void syncFromServiceRoleApi('supabase-initial-fetch', true);
 
   // 2. Real-time Subscription to `postgres_changes` on `public:bookings`
   const channel = supabase
@@ -339,15 +375,21 @@ export function subscribeToRealtimeCustomerBookings(options: {
         if (eventType === 'DELETE') {
           const oldRecord = (payload.old || {}) as Record<string, unknown>;
           const rawOldId = String(
-            oldRecord.booking_id || oldRecord.bookingId || oldRecord.id || ''
+            oldRecord.booking_code ||
+              oldRecord.booking_id ||
+              oldRecord.bookingId ||
+              oldRecord.id ||
+              ''
           );
           const canonicalOldId = normalizeBookingIdInput(rawOldId) || rawOldId;
           let removedId = canonicalOldId;
 
-          if (liveBookingsById.has(canonicalOldId)) {
+          if (liveBookingsById.has(rawOldId)) {
+            removedId = rawOldId;
+            liveBookingsById.delete(rawOldId);
+          } else if (liveBookingsById.has(canonicalOldId)) {
             liveBookingsById.delete(canonicalOldId);
           } else {
-            // Also check by row `id` in case Supabase DELETE payload only includes primary key `id`
             liveBookingsById.forEach((val, key) => {
               if (String(val.firestoreDocId) === String(oldRecord.id)) {
                 removedId = key;
@@ -362,12 +404,17 @@ export function subscribeToRealtimeCustomerBookings(options: {
             removedId ? [removedId] : [],
             false
           );
+          scheduleServiceRoleRefetch('supabase-realtime-delete-reconcile');
           return;
         }
 
         const newRecord = (payload.new || {}) as Record<string, unknown>;
         const docId = String(
-          newRecord.booking_id || newRecord.bookingId || newRecord.id || ''
+          newRecord.booking_code ||
+            newRecord.booking_id ||
+            newRecord.bookingId ||
+            newRecord.id ||
+            ''
         );
         const normalized = normalizeIncomingBooking(
           docId,
@@ -375,25 +422,28 @@ export function subscribeToRealtimeCustomerBookings(options: {
           'supabase:public.bookings'
         );
 
-        if (!normalized || isSampleDemoBooking(normalized)) return;
+        if (normalized) {
+          const isNewInsert =
+            eventType === 'INSERT' && !liveBookingsById.has(normalized.bookingId);
+          liveBookingsById.set(normalized.bookingId, normalized);
 
-        const isNewInsert =
-          eventType === 'INSERT' && !liveBookingsById.has(normalized.bookingId);
-        liveBookingsById.set(normalized.bookingId, normalized);
+          emitCurrentSnapshot(
+            `supabase-realtime-${eventType.toLowerCase()}`,
+            isNewInsert ? [normalized] : [],
+            [],
+            false
+          );
+        }
 
-        emitCurrentSnapshot(
-          `supabase-realtime-${eventType.toLowerCase()}`,
-          isNewInsert ? [normalized] : [],
-          [],
-          false
-        );
+        // Also reconcile via service-role API to ensure complete row fidelity
+        scheduleServiceRoleRefetch(`supabase-realtime-${eventType.toLowerCase()}-reconcile`);
       }
     )
     .subscribe((status, err) => {
       if (isDisposed) return;
       if (status === 'SUBSCRIBED') {
         emitDiagnostics({
-          status: 'live',
+          status: diagState.status === 'permission-error' ? 'permission-error' : 'live',
           lastSyncedAt: new Date().toLocaleTimeString('en-IN', {
             hour: '2-digit',
             minute: '2-digit',
@@ -403,13 +453,27 @@ export function subscribeToRealtimeCustomerBookings(options: {
       } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
         emitDiagnostics({
           lastErrorCode: status,
-          lastErrorMessage: err?.message || `Realtime channel ${status}`,
+          lastErrorMessage:
+            diagState.lastErrorMessage ||
+            err?.message ||
+            `Realtime channel ${status} (auto-sync active)`,
         });
       }
     });
 
+  // 3. Background auto-sync safety net (20s while tab visible) in case RLS restricts anon Realtime packets
+  const pollInterval = setInterval(() => {
+    if (isDisposed) return;
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+      return;
+    }
+    void syncFromServiceRoleApi('supabase-auto-sync', false);
+  }, 20_000);
+
   return () => {
     isDisposed = true;
+    if (refetchTimer) clearTimeout(refetchTimer);
+    clearInterval(pollInterval);
     try {
       supabase.removeChannel(channel);
     } catch {
@@ -419,8 +483,8 @@ export function subscribeToRealtimeCustomerBookings(options: {
 }
 
 /**
- * Persists a booking (insert or update) to Supabase `bookings` table,
- * updates `localStorage`, and broadcasts across open Admin & Customer tabs.
+ * Persists a booking (insert or update) to Supabase `bookings` table via the
+ * server-side service-role API route (`/api/admin/bookings`) so RLS never blocks updates.
  */
 export async function persistBookingToSupabase(
   bookingInput: Booking,
@@ -428,6 +492,7 @@ export async function persistBookingToSupabase(
 ): Promise<{
   booking: Booking;
   syncedToCloud: boolean;
+  error?: string | null;
 }> {
   const exactCode = String(
     bookingInput.bookingCode || bookingInput.bookingId || ''
@@ -438,16 +503,21 @@ export async function persistBookingToSupabase(
       : normalizeBookingIdInput(bookingInput.bookingId) ||
         generateUniqueBookingId(existingBookings.map((b) => b.bookingId));
 
+  // Preserve exact status including PENDING / UNPAID — never silently coerce PENDING to CONFIRMED
   const dbStatusValue =
-    bookingInput.rawStatus === 'DRIVER_ASSIGNED' ||
-    bookingInput.status === 'Driver Allotted'
-      ? 'DRIVER_ASSIGNED'
-      : bookingInput.status === 'Confirmed' ||
-          bookingInput.status === 'Pending'
-        ? 'CONFIRMED'
-        : bookingInput.status === 'Completed'
-          ? 'COMPLETED'
-          : bookingInput.status;
+    bookingInput.rawStatus && bookingInput.rawStatus.trim().length > 0
+      ? bookingInput.rawStatus.trim()
+      : bookingInput.status === 'Driver Allotted'
+        ? 'DRIVER_ASSIGNED'
+        : bookingInput.status === 'Confirmed'
+          ? 'CONFIRMED'
+          : bookingInput.status === 'Completed'
+            ? 'COMPLETED'
+            : bookingInput.status === 'Cancelled'
+              ? 'CANCELLED'
+              : bookingInput.status === 'Active'
+                ? 'ACTIVE'
+                : 'PENDING';
 
   const normalizedBooking: Booking = {
     ...bookingInput,
@@ -460,12 +530,10 @@ export async function persistBookingToSupabase(
 
   // 1. Update local storage & broadcast immediately for zero-latency UI
   try {
-    const merged = sortBookingsNewestFirst(
-      [
-        normalizedBooking,
-        ...existingBookings.filter((b) => b.bookingId !== canonicalId),
-      ].filter((b) => !isSampleDemoBooking(b))
-    );
+    const merged = sortBookingsNewestFirst([
+      normalizedBooking,
+      ...existingBookings.filter((b) => b.bookingId !== canonicalId),
+    ]);
     localStorage.setItem('safar_local_bookings', JSON.stringify(merged));
 
     if (typeof BroadcastChannel !== 'undefined') {
@@ -477,8 +545,9 @@ export async function persistBookingToSupabase(
     // ignore local storage issues
   }
 
-  // 2. Sync to Supabase `bookings` table (supporting `booking_code`, `id`, and `booking_id` schemas)
+  // 2. Sync to Supabase `bookings` table via authenticated service-role API
   let syncedToCloud = false;
+  let syncError: string | null = null;
   const rowPayload = buildSupabaseBookingRow(normalizedBooking);
   const cleanVehicleModel = sanitizeString(
     normalizedBooking.vehicleModel ||
@@ -487,116 +556,39 @@ export async function persistBookingToSupabase(
   );
 
   try {
-    const { created_at: _omitCreatedAt, ...updateFields } = rowPayload;
-    const rawRowId = normalizedBooking.rawSupabaseRow?.id;
+    const rawRowId =
+      normalizedBooking.rawSupabaseRow?.id !== undefined
+        ? (normalizedBooking.rawSupabaseRow.id as string | number)
+        : null;
 
-    // Helper to build an update object matching the columns present on an existing row
-    const buildDynamicUpdateForExistingRow = (
-      existingRow: Record<string, unknown>
-    ): Record<string, unknown> => {
-      const patch: Record<string, unknown> = {
-        driver_name: rowPayload.driver_name,
-        driver_phone: rowPayload.driver_phone,
-        vehicle_number: rowPayload.vehicle_number,
-        status: dbStatusValue,
-      };
-      if ('vehicle_model' in existingRow) {
-        patch.vehicle_model = cleanVehicleModel;
-      }
-      if ('toll_charges' in existingRow) {
-        patch.toll_charges = rowPayload.toll_charges;
-      }
-      if ('state_tax' in existingRow) {
-        patch.state_tax = rowPayload.state_tax;
-      }
-      if ('total_fare' in existingRow) {
-        patch.total_fare = rowPayload.total_fare;
-      }
-      if ('advance_paid' in existingRow) {
-        patch.advance_paid = rowPayload.advance_paid;
-      }
-      if ('remaining_balance' in existingRow) {
-        patch.remaining_balance = rowPayload.remaining_balance;
-      }
-      if ('balance_due' in existingRow) {
-        patch.balance_due = rowPayload.remaining_balance;
-      }
-      return patch;
+    const updateFields: Record<string, unknown> = {
+      customer_name: rowPayload.customer_name,
+      customer_phone: rowPayload.customer_phone,
+      pickup: rowPayload.pickup_location,
+      drop: rowPayload.drop_location,
+      pickup_location: rowPayload.pickup_location,
+      drop_location: rowPayload.drop_location,
+      pickup_datetime:
+        normalizedBooking.pickupDatetime ||
+        `${rowPayload.trip_date} ${rowPayload.trip_time}`,
+      trip_date: rowPayload.trip_date,
+      trip_time: rowPayload.trip_time,
+      trip_type: rowPayload.trip_type,
+      vehicle_type: normalizedBooking.vehicleTypeRaw || rowPayload.vehicle_type,
+      vehicle_model: cleanVehicleModel,
+      driver_name: rowPayload.driver_name,
+      driver_phone: rowPayload.driver_phone,
+      vehicle_number: rowPayload.vehicle_number,
+      total_fare: rowPayload.total_fare,
+      advance_paid: rowPayload.advance_paid,
+      remaining_balance: rowPayload.remaining_balance,
+      balance_due: rowPayload.remaining_balance,
+      toll_charges: rowPayload.toll_charges,
+      state_tax: rowPayload.state_tax,
+      status: dbStatusValue,
     };
 
-    // A. Try matching by primary key `id` if present from rawSupabaseRow
-    if (rawRowId !== undefined && rawRowId !== null && rawRowId !== '') {
-      const { data: existingByPk, error: pkCheckErr } = await supabase
-        .from('bookings')
-        .select('*')
-        .eq('id', rawRowId)
-        .limit(1);
-
-      if (!pkCheckErr && Array.isArray(existingByPk) && existingByPk.length > 0) {
-        const existingRow = existingByPk[0] as Record<string, unknown>;
-        const patch = buildDynamicUpdateForExistingRow(existingRow);
-        const { error: pkUpdateErr } = await supabase
-          .from('bookings')
-          .update(patch)
-          .eq('id', rawRowId);
-        if (!pkUpdateErr) {
-          syncedToCloud = true;
-          return { booking: normalizedBooking, syncedToCloud };
-        }
-      }
-    }
-
-    // B. Try matching by `booking_code`
-    const { data: existingByCode, error: checkCodeErr } = await supabase
-      .from('bookings')
-      .select('*')
-      .eq('booking_code', canonicalId)
-      .limit(1);
-
-    if (
-      !checkCodeErr &&
-      Array.isArray(existingByCode) &&
-      existingByCode.length > 0
-    ) {
-      const existingRow = existingByCode[0] as Record<string, unknown>;
-      const patch = buildDynamicUpdateForExistingRow(existingRow);
-      const { error: updateCodeErr } = await supabase
-        .from('bookings')
-        .update(patch)
-        .eq('booking_code', canonicalId);
-
-      if (!updateCodeErr) {
-        syncedToCloud = true;
-        return { booking: normalizedBooking, syncedToCloud };
-      }
-    }
-
-    // C. Try matching by `booking_id`
-    const { data: existingById, error: checkIdErr } = await supabase
-      .from('bookings')
-      .select('*')
-      .eq('booking_id', canonicalId)
-      .limit(1);
-
-    if (!checkIdErr && Array.isArray(existingById) && existingById.length > 0) {
-      const existingRow = existingById[0] as Record<string, unknown>;
-      const patch = {
-        ...updateFields,
-        ...buildDynamicUpdateForExistingRow(existingRow),
-      };
-      const { error: updateErr } = await supabase
-        .from('bookings')
-        .update(patch)
-        .eq('booking_id', canonicalId);
-
-      if (!updateErr) {
-        syncedToCloud = true;
-        return { booking: normalizedBooking, syncedToCloud };
-      }
-    }
-
-    // D. Insert new row (try `booking_code` schema first, then `booking_id` schema)
-    const bookingCodeInsertRow = {
+    const insertCustomerAppRow: Record<string, unknown> = {
       booking_code: canonicalId,
       customer_name: rowPayload.customer_name,
       customer_phone: rowPayload.customer_phone,
@@ -606,8 +598,7 @@ export async function persistBookingToSupabase(
         normalizedBooking.pickupDatetime ||
         `${rowPayload.trip_date} ${rowPayload.trip_time}`,
       trip_type: rowPayload.trip_type,
-      vehicle_type:
-        normalizedBooking.vehicleTypeRaw || rowPayload.vehicle_type,
+      vehicle_type: normalizedBooking.vehicleTypeRaw || rowPayload.vehicle_type,
       total_fare: rowPayload.total_fare,
       advance_paid: rowPayload.advance_paid,
       balance_due: rowPayload.remaining_balance,
@@ -618,27 +609,38 @@ export async function persistBookingToSupabase(
       status: dbStatusValue,
     };
 
-    const { error: insertCodeErr } = await supabase
-      .from('bookings')
-      .insert([bookingCodeInsertRow]);
+    const { created_at: _omitCreatedAt, ...legacyRow } = rowPayload;
+    const insertLegacyRow: Record<string, unknown> = {
+      ...legacyRow,
+      status: dbStatusValue,
+    };
 
-    if (!insertCodeErr) {
+    const res = await adminApi.upsertBooking({
+      rawRowId,
+      canonicalId,
+      fields: updateFields,
+      insertCustomerAppRow,
+      insertLegacyRow,
+    });
+
+    if (res.ok) {
       syncedToCloud = true;
-    } else {
-      const { error: insertIdErr } = await supabase
-        .from('bookings')
-        .insert([rowPayload]);
-      if (!insertIdErr) {
-        syncedToCloud = true;
+      if (res.booking) {
+        normalizedBooking.rawSupabaseRow = { ...res.booking };
+        if (res.booking.id !== undefined) {
+          normalizedBooking.firestoreDocId = String(res.booking.id);
+        }
       }
     }
   } catch (err) {
-    console.warn('[SafarIndiaCabs Supabase] Persist error:', err);
+    syncError = formatErrorMessage(err, 'Failed to sync booking update to Supabase.');
+    console.warn('[SafarIndiaCabs Supabase] Service-role persist error:', syncError);
   }
 
   return {
     booking: normalizedBooking,
     syncedToCloud,
+    error: syncError,
   };
 }
 
@@ -646,71 +648,44 @@ export async function persistBookingToSupabase(
 export const persistBookingToFirestore = persistBookingToSupabase;
 
 /**
- * Deletes a booking from Supabase `bookings` table by `booking_code` or `booking_id`.
+ * Deletes a booking from Supabase `bookings` table via the service-role API route.
  */
 export async function deleteBookingFromSupabase(
   bookingId: string
 ): Promise<boolean> {
   const trimmed = String(bookingId || '').trim();
-  const canonicalId = normalizeBookingIdInput(trimmed) || trimmed;
+  if (!trimmed) return false;
   try {
-    const { error: codeErr } = await supabase
-      .from('bookings')
-      .delete()
-      .eq('booking_code', trimmed);
-    if (!codeErr) return true;
-    const { error } = await supabase
-      .from('bookings')
-      .delete()
-      .eq('booking_id', canonicalId);
-    return !error;
-  } catch {
+    const res = await adminApi.deleteBooking(trimmed);
+    return Boolean(res.ok);
+  } catch (err) {
+    console.warn('[SafarIndiaCabs Supabase] Service-role delete error:', err);
     return false;
   }
 }
 
 /**
- * Completely clears all bookings from Supabase `public.bookings` and local storage
- * so the Admin Platform starts with a 100% clean slate ready for new live bookings.
+ * Completely clears all bookings from Supabase `public.bookings` via the service-role API route.
  */
 export async function clearAllBookingsFreshStart(): Promise<{
   deletedCount: number;
   success: boolean;
 }> {
-  let deletedCount = 0;
   try {
     localStorage.setItem('safar_local_bookings', JSON.stringify([]));
     localStorage.setItem('safar_ride_searches_leads', JSON.stringify([]));
 
-    const { data: rows } = await supabase.from('bookings').select('*');
-    if (Array.isArray(rows) && rows.length > 0) {
-      deletedCount = rows.length;
-      for (const r of rows) {
-        const rowObj = r as Record<string, unknown>;
-        if (rowObj.booking_id) {
-          await supabase
-            .from('bookings')
-            .delete()
-            .eq('booking_id', String(rowObj.booking_id));
-        } else if (rowObj.booking_code) {
-          await supabase
-            .from('bookings')
-            .delete()
-            .eq('booking_code', String(rowObj.booking_code));
-        } else if (rowObj.id !== undefined) {
-          await supabase.from('bookings').delete().eq('id', rowObj.id);
-        }
-      }
-    }
+    const res = await adminApi.clearAllBookings();
 
     if (typeof BroadcastChannel !== 'undefined') {
       const bc = new BroadcastChannel(BOOKING_BROADCAST_CHANNEL);
       bc.postMessage({ type: 'BOOKINGS_CLEARED' });
       bc.close();
     }
-    return { deletedCount, success: true };
-  } catch {
-    return { deletedCount, success: false };
+    return { deletedCount: res.deletedCount || 0, success: Boolean(res.ok) };
+  } catch (err) {
+    console.warn('[SafarIndiaCabs Supabase] Service-role clear-all error:', err);
+    return { deletedCount: 0, success: false };
   }
 }
 
@@ -727,8 +702,8 @@ export interface FirestoreBookingSearchResult {
 }
 
 /**
- * Queries the Supabase `bookings` table directly for a Booking ID / Booking Code (`SICXXXX`),
- * Customer Phone, or Customer Name.
+ * Queries the Supabase `bookings` table via the service-role API route for a Booking ID /
+ * Booking Code (`SICXXXX`), Customer Phone, or Customer Name.
  */
 export async function searchBookingByIdInSupabase(
   rawQuery: string,
@@ -748,22 +723,13 @@ export async function searchBookingByIdInSupabase(
     };
   }
 
-  // STEP 1: Direct exact match on `booking_id` or `booking_code` in Supabase `bookings` table
+  // STEP 1: Server-side service-role query on Supabase `bookings` table
   try {
-    const candidateIds = Array.from(
-      new Set([canonicalId, trimmed, trimmed.toUpperCase()].filter(Boolean))
-    );
-    const { data: exactRows, error: exactErr } = await supabase
-      .from('bookings')
-      .select('*')
-      .in('booking_id', candidateIds)
-      .order('created_at', { ascending: false })
-      .limit(1);
-
-    if (!exactErr && Array.isArray(exactRows) && exactRows.length > 0) {
-      const row = exactRows[0] as Record<string, unknown>;
+    const res = await adminApi.searchBookings(trimmed);
+    if (Array.isArray(res.bookings) && res.bookings.length > 0) {
+      const row = res.bookings[0] as Record<string, unknown>;
       const norm = normalizeIncomingBooking(
-        String(row.booking_code || row.booking_id || canonicalId),
+        String(row.booking_code || row.booking_id || canonicalId || row.id),
         row,
         'supabase:public.bookings'
       );
@@ -771,73 +737,19 @@ export async function searchBookingByIdInSupabase(
         return {
           booking: norm,
           matchedCollection: `supabase:public.bookings (${norm.bookingId})`,
-          matchedBy: 'document-id',
+          matchedBy:
+            res.matchedBy === 'booking_code' || res.matchedBy === 'booking_id'
+              ? 'document-id'
+              : 'field-query',
           latencyMs: Math.round(performance.now() - startTime),
         };
       }
     }
-
-    const { data: codeRows, error: codeErr } = await supabase
-      .from('bookings')
-      .select('*')
-      .in('booking_code', candidateIds)
-      .order('created_at', { ascending: false })
-      .limit(1);
-
-    if (!codeErr && Array.isArray(codeRows) && codeRows.length > 0) {
-      const row = codeRows[0] as Record<string, unknown>;
-      const norm = normalizeIncomingBooking(
-        String(row.booking_code || row.booking_id || canonicalId),
-        row,
-        'supabase:public.bookings'
-      );
-      if (norm) {
-        return {
-          booking: norm,
-          matchedCollection: `supabase:public.bookings (${norm.bookingId})`,
-          matchedBy: 'document-id',
-          latencyMs: Math.round(performance.now() - startTime),
-        };
-      }
-    }
-  } catch {
-    // continue to flexible query
+  } catch (err) {
+    console.warn('[SafarIndiaCabs Supabase] Service-role search error:', err);
   }
 
-  // STEP 2: Case-insensitive / partial search on `booking_id`, `customer_phone`, or `customer_name` in Supabase
-  try {
-    const searchPattern = `%${trimmed}%`;
-    const idPattern = canonicalId ? `%${canonicalId}%` : searchPattern;
-    const { data: matchedRows, error: searchErr } = await supabase
-      .from('bookings')
-      .select('*')
-      .or(
-        `booking_id.ilike.${idPattern},customer_phone.ilike.${searchPattern},customer_name.ilike.${searchPattern}`
-      )
-      .order('created_at', { ascending: false })
-      .limit(5);
-
-    if (!searchErr && Array.isArray(matchedRows) && matchedRows.length > 0) {
-      const row = matchedRows[0] as Record<string, unknown>;
-      const norm = normalizeIncomingBooking(
-        String(row.booking_code || row.booking_id || canonicalId),
-        row,
-        'supabase:public.bookings'
-      );
-      if (norm) {
-        return {
-          booking: norm,
-          matchedCollection: `supabase:public.bookings (${norm.bookingId})`,
-          matchedBy: 'field-query',
-          latencyMs: Math.round(performance.now() - startTime),
-        };
-      }
-    }
-  } catch {
-    // continue to local fallback
-  }
-
-  // STEP 3: Check local synchronized bookings state & sync to Supabase if found
+  // STEP 2: Check local synchronized bookings state
   const allLocal: Booking[] = [...localBookings];
   try {
     const rawLocal = localStorage.getItem('safar_local_bookings');
@@ -877,7 +789,6 @@ export async function searchBookingByIdInSupabase(
   });
 
   if (localMatch) {
-    persistBookingToSupabase(localMatch, localBookings).catch(() => {});
     return {
       booking: localMatch,
       matchedCollection: 'supabase-local-sync-cache',

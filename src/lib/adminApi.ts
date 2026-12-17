@@ -129,6 +129,8 @@ export interface ServerIntegrationsStatus {
   cashfreeWebhookSource?: 'CUSTOM_WEBHOOK_SECRET' | 'CLIENT_SECRET' | 'UNCONFIGURED';
   googleMapsConfigured: boolean;
   whatsappServerTokenConfigured: boolean;
+  supabaseServiceRoleConfigured?: boolean;
+  supabaseProjectHost?: string;
 }
 
 // Memory-only tokens (NEVER stored in localStorage or sessionStorage)
@@ -511,6 +513,46 @@ export const adminApi = {
       source?: string;
       upstreamStatus?: number;
     }>('/api/admin/google-maps/route', { method: 'POST', body: payload }),
+
+  getBookings: () =>
+    apiRequest<{
+      bookings: Record<string, unknown>[];
+      count: number;
+      source: string;
+      projectHost: string;
+    }>('/api/admin/bookings'),
+
+  searchBookings: (q: string) =>
+    apiRequest<{
+      bookings: Record<string, unknown>[];
+      matchedBy: string;
+      projectHost: string;
+    }>(`/api/admin/bookings/search?q=${encodeURIComponent(q)}`),
+
+  upsertBooking: (payload: {
+    rawRowId?: string | number | null;
+    canonicalId: string;
+    fields: Record<string, unknown>;
+    insertCustomerAppRow?: Record<string, unknown>;
+    insertLegacyRow?: Record<string, unknown>;
+  }) =>
+    apiRequest<{
+      ok: boolean;
+      operation: 'updated' | 'inserted';
+      booking: Record<string, unknown> | null;
+    }>('/api/admin/bookings', { method: 'POST', body: payload }),
+
+  deleteBooking: (identifier: string) =>
+    apiRequest<{ ok: boolean; deleted: boolean }>(
+      `/api/admin/bookings/${encodeURIComponent(identifier)}`,
+      { method: 'DELETE' }
+    ),
+
+  clearAllBookings: () =>
+    apiRequest<{ ok: boolean; deletedCount: number }>(
+      '/api/admin/bookings/clear-all',
+      { method: 'POST' }
+    ),
 };
 
 export function maskPhoneNumber(phone: string): string {
