@@ -61,24 +61,43 @@ export const GstInvoiceModal: React.FC<GstInvoiceModalProps> = ({
       : `${days} Day(s)`;
 
   const baseCabFare = Math.max(0, Number(booking.baseFare || 0));
+  const extraKmVal = Math.max(0, Number(booking.extraKm || 0));
+  const extraKmRateVal = Math.max(
+    5,
+    Number(booking.extraKmRate || booking.perKmRate || 13)
+  );
+  const extraKmChargeAmt = Math.max(
+    0,
+    Number(
+      booking.extraKmCharge ?? (extraKmVal > 0 ? extraKmVal * extraKmRateVal : 0)
+    )
+  );
+  const bookedKmDisplay =
+    extraKmVal > 0
+      ? booking.bookedDistanceKm || Math.max(1, booking.distanceKm - extraKmVal)
+      : booking.distanceKm;
   const driverAllowanceAmt = Math.max(0, Number(booking.driverAllowance || 0));
   const highwayTollAmt = Math.max(0, Number(booking.tollTax || 0));
   const statePermitAmt = Math.max(0, Number(booking.stateTax || 0));
+  const parkingChargeAmt = Math.max(0, Number(booking.parkingCharges || 0));
   const nightChargeAmt = Math.max(0, Number(booking.nightCharges || 0));
   const discountAmt = Math.max(0, Number(booking.marketDiscount || 0));
 
   const taxableValue = Math.max(
     0,
     baseCabFare +
+      extraKmChargeAmt +
       driverAllowanceAmt +
       highwayTollAmt +
       statePermitAmt +
+      parkingChargeAmt +
       nightChargeAmt -
       discountAmt
   );
-  const cgst = Math.round(booking.gstAmount / 2);
-  const sgst = booking.gstAmount - cgst;
-  const grandTotal = booking.totalFare || taxableValue + booking.gstAmount;
+  const gstTotal = Math.max(0, Number(booking.gstAmount ?? 0));
+  const cgst = Math.round(gstTotal / 2);
+  const sgst = gstTotal - cgst;
+  const grandTotal = booking.totalFare || taxableValue + gstTotal;
   const settledAmount = Math.min(grandTotal, Math.max(0, booking.advancePaid));
   const balanceDue = Math.max(0, grandTotal - settledAmount);
   const isPaidInFull = balanceDue === 0;
@@ -90,6 +109,7 @@ export const GstInvoiceModal: React.FC<GstInvoiceModalProps> = ({
     sac: string;
     amount: string;
     isDiscount?: boolean;
+    isExtraKm?: boolean;
   }> = [
     {
       sno: 1,
@@ -97,29 +117,51 @@ export const GstInvoiceModal: React.FC<GstInvoiceModalProps> = ({
         booking.tripType === 'Round Trip Outstation' && days === 1
           ? ' • Same Day Return'
           : ''
-      } — ${booking.pickupCity} to ${booking.dropCity} · ${booking.distanceKm} KM @ ₹${booking.perKmRate}/KM)`,
+      } — ${booking.pickupCity} to ${booking.dropCity} · ${bookedKmDisplay} KM @ ₹${booking.perKmRate}/KM)`,
       sac: OFFICIAL_SAC_CODE,
       amount: formatINRDecimal(baseCabFare),
     },
+  ];
+
+  if (extraKmVal > 0 && extraKmChargeAmt > 0) {
+    itemizedRows.push({
+      sno: itemizedRows.length + 1,
+      description: `Extra Distance Driven Charges (${extraKmVal} Extra KM @ ₹${extraKmRateVal}/KM)`,
+      sac: OFFICIAL_SAC_CODE,
+      amount: formatINRDecimal(extraKmChargeAmt),
+      isExtraKm: true,
+    });
+  }
+
+  itemizedRows.push(
     {
-      sno: 2,
+      sno: itemizedRows.length + 1,
       description: `Chauffeur / Driver Allowance (Bata — ${durationDisplay})`,
       sac: OFFICIAL_SAC_CODE,
       amount: formatINRDecimal(driverAllowanceAmt),
     },
     {
-      sno: 3,
-      description: 'Highway / Fastag Toll Tax Charges',
+      sno: itemizedRows.length + 1,
+      description: 'Highway / FASTag Toll Tax Charges (Actuals)',
       sac: OFFICIAL_SAC_CODE,
       amount: formatINRDecimal(highwayTollAmt),
     },
     {
-      sno: 4,
+      sno: itemizedRows.length + 1,
       description: 'Inter-State Entry Permit & State Tax Charges',
       sac: OFFICIAL_SAC_CODE,
       amount: formatINRDecimal(statePermitAmt),
-    },
-  ];
+    }
+  );
+
+  if (parkingChargeAmt > 0) {
+    itemizedRows.push({
+      sno: itemizedRows.length + 1,
+      description: 'Airport / Parking / Waiting Charges',
+      sac: OFFICIAL_SAC_CODE,
+      amount: formatINRDecimal(parkingChargeAmt),
+    });
+  }
 
   if (nightChargeAmt > 0) {
     itemizedRows.push({
@@ -164,38 +206,103 @@ export const GstInvoiceModal: React.FC<GstInvoiceModalProps> = ({
     }
   };
 
+  const buildWhatsAppBillUrl = () => {
+    const cleanPhone = String(booking.customerPhone || '').replace(/\D/g, '');
+    const waPhone =
+      cleanPhone.length === 10 ? `91${cleanPhone}` : cleanPhone || '919570571516';
+    const lines = [
+      `*SAFARINDIACABS — OFFICIAL GST TAX INVOICE*`,
+      `Invoice No: *${invoiceNo}* | Booking: *${dutyRefId}*`,
+      `GSTIN: ${OFFICIAL_GSTIN} | SAC: ${OFFICIAL_SAC_CODE}`,
+      ``,
+      `Passenger: *${booking.customerName}*`,
+      `Route: ${booking.pickupCity} → ${booking.dropCity}`,
+      `Date: ${booking.pickupDate} at ${booking.pickupTime}`,
+      `Cab: ${booking.vehicleNumber || booking.vehicleCategory} (${booking.driverName || 'Assigned Chauffeur'})`,
+      `Total Distance: *${booking.distanceKm} KM*${
+        extraKmVal > 0 ? ` (Booked ${bookedKmDisplay} KM + ${extraKmVal} Extra KM)` : ''
+      }`,
+      ``,
+      `*Itemized Bill Summary:*`,
+      `• Base Cab Fare: ₹${baseCabFare.toLocaleString('en-IN')}`,
+      ...(extraKmVal > 0
+        ? [`• Extra KM (${extraKmVal} KM × ₹${extraKmRateVal}): ₹${extraKmChargeAmt.toLocaleString('en-IN')}`]
+        : []),
+      `• Driver Allowance: ₹${driverAllowanceAmt.toLocaleString('en-IN')}`,
+      `• Highway Toll Tax: ₹${highwayTollAmt.toLocaleString('en-IN')}`,
+      ...(statePermitAmt > 0
+        ? [`• State Tax: ₹${statePermitAmt.toLocaleString('en-IN')}`]
+        : []),
+      ...(parkingChargeAmt > 0
+        ? [`• Parking / Waiting: ₹${parkingChargeAmt.toLocaleString('en-IN')}`]
+        : []),
+      ...(nightChargeAmt > 0
+        ? [`• Night Charges: ₹${nightChargeAmt.toLocaleString('en-IN')}`]
+        : []),
+      ...(discountAmt > 0
+        ? [`• Discount: -₹${discountAmt.toLocaleString('en-IN')}`]
+        : []),
+      ...(gstTotal > 0
+        ? [`• GST (5% — CGST ₹${cgst} + SGST ₹${sgst}): ₹${gstTotal.toLocaleString('en-IN')}`]
+        : []),
+      ``,
+      `*TOTAL INVOICE AMOUNT: ₹${grandTotal.toLocaleString('en-IN')}*`,
+      `Amount Settled: ₹${settledAmount.toLocaleString('en-IN')} (${
+        isPaidInFull ? 'PAID IN FULL' : 'ADVANCE PAID'
+      })`,
+      `Balance Due: *${isPaidInFull ? '₹0 (NIL)' : `₹${balanceDue.toLocaleString('en-IN')}`}*`,
+      ``,
+      `Thank you for travelling with SafarIndiaCabs! Helpline: ${OFFICIAL_HELPLINE}`,
+    ];
+    return `https://wa.me/${waPhone}?text=${encodeURIComponent(lines.join('\n'))}`;
+  };
+
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
       <div className="bg-white border-2 border-slate-300 rounded-2xl max-w-4xl w-full overflow-hidden shadow-2xl my-8">
         {/* Modal Toolbar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-6 py-4 bg-slate-900 text-white border-b border-slate-800">
-          <div className="flex items-center gap-2 text-xs font-bold text-emerald-400">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-6 py-4 bg-[#142B4A] text-white border-b border-slate-800">
+          <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-emerald-300">
             <CheckCircle2 className="w-4 h-4" />
             <span>
-              Official Digitally Signed GST Tax Invoice ({OFFICIAL_GSTIN})
+              Official GST Tax Invoice ({OFFICIAL_GSTIN})
             </span>
+            {booking.status === 'Completed' && (
+              <span className="px-2 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-[10px] font-bold">
+                Synced to Customer My Rides
+              </span>
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <a
+              href={buildWhatsAppBillUrl()}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-3 py-1.5 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-500 rounded-lg transition-colors inline-flex items-center gap-1.5"
+            >
+              <Send className="w-3.5 h-3.5" />
+              <span>WhatsApp Bill Text</span>
+            </a>
             <button
               type="button"
               disabled={sharingWaPdf}
               onClick={handleShareWhatsAppPdf}
-              className="px-3 py-1.5 text-xs font-extrabold text-white bg-emerald-600 hover:bg-emerald-500 rounded-lg transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+              className="px-3 py-1.5 text-xs font-bold text-white bg-[#0F9D91] hover:bg-teal-600 rounded-lg transition-colors inline-flex items-center gap-1.5 cursor-pointer"
             >
               <Send className="w-3.5 h-3.5" />
               <span>
-                {sharingWaPdf ? 'Sharing PDF...' : 'Share PDF on WhatsApp'}
+                {sharingWaPdf ? 'Sharing PDF...' : 'Share PDF'}
               </span>
             </button>
             <button
               type="button"
               disabled={downloadingPdf}
               onClick={handleDownloadRealPdf}
-              className="px-3 py-1.5 text-xs font-extrabold text-slate-950 bg-amber-500 hover:bg-amber-400 rounded-lg transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+              className="px-3 py-1.5 text-xs font-extrabold text-slate-950 bg-amber-400 hover:bg-amber-300 rounded-lg transition-colors inline-flex items-center gap-1.5 cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
               <span>
-                {downloadingPdf ? 'Generating PDF...' : 'Download .PDF Invoice'}
+                {downloadingPdf ? 'Generating PDF...' : 'Download .PDF'}
               </span>
             </button>
             <button
@@ -258,7 +365,7 @@ export const GstInvoiceModal: React.FC<GstInvoiceModalProps> = ({
 
             <div className="sm:w-64 shrink-0 rounded-xl border border-slate-300 overflow-hidden bg-white">
               <div className="bg-amber-100/90 border-b border-amber-300 py-1.5 px-3 text-center text-xs font-extrabold text-amber-900 uppercase tracking-wider">
-                GST TAX INVOICE
+                {gstTotal > 0 ? 'GST TAX INVOICE' : 'OFFICIAL TRIP INVOICE'}
               </div>
               <div className="p-3 space-y-1 text-xs">
                 <div className="font-extrabold text-slate-900 text-sm">
@@ -298,7 +405,7 @@ export const GstInvoiceModal: React.FC<GstInvoiceModalProps> = ({
 
             <div className="rounded-xl border border-slate-300 overflow-hidden bg-white">
               <div className="bg-slate-100 border-b border-slate-300 px-3.5 py-2 font-extrabold text-slate-900 uppercase text-[11px] tracking-wide">
-                VEHICLE, CHAUFFEUR & JOURNEY SUMMARY
+                VEHICLE, CHAUFFEUR &amp; JOURNEY SUMMARY
               </div>
               <div className="p-3.5 space-y-1">
                 <div className="font-extrabold text-slate-900 text-xs sm:text-[13px]">
@@ -306,7 +413,7 @@ export const GstInvoiceModal: React.FC<GstInvoiceModalProps> = ({
                   {booking.vehicleModel || 'Swift Dzire / Toyota Etios'})
                 </div>
                 <div className="text-slate-700">
-                  Vehicle Reg. No: {booking.vehicleNumber || 'HR55BE6324'}{' '}
+                  Vehicle Reg. No: {booking.vehicleNumber || 'Assigned Cab'}{' '}
                   &nbsp;|&nbsp; Duty: {booking.tripType}
                 </div>
                 <div className="text-slate-700">
@@ -317,12 +424,18 @@ export const GstInvoiceModal: React.FC<GstInvoiceModalProps> = ({
                   Travel Date: {booking.pickupDate} at {booking.pickupTime}
                 </div>
                 <div className="text-slate-700 font-semibold">
-                  Total Distance: {booking.distanceKm} KM &nbsp;|&nbsp;
-                  Duration:{' '}
+                  Total Distance: {booking.distanceKm} KM
+                  {extraKmVal > 0 ? ` (${bookedKmDisplay} + ${extraKmVal} Extra)` : ''}{' '}
+                  &nbsp;|&nbsp; Duration:{' '}
                   <span className="font-extrabold text-slate-900">
                     {durationDisplay}
                   </span>
                 </div>
+                {booking.startOdometerKm && booking.endOdometerKm && (
+                  <div className="text-slate-600 font-mono text-[11px]">
+                    Odometer: {booking.startOdometerKm} KM → {booking.endOdometerKm} KM
+                  </div>
+                )}
               </div>
             </div>
           </div>
@@ -367,7 +480,11 @@ export const GstInvoiceModal: React.FC<GstInvoiceModalProps> = ({
                   <tr
                     key={row.sno}
                     className={
-                      row.isDiscount ? 'bg-emerald-50/40 text-emerald-800' : ''
+                      row.isDiscount
+                        ? 'bg-emerald-50/40 text-emerald-800'
+                        : row.isExtraKm
+                          ? 'bg-blue-50/40 text-blue-950'
+                          : ''
                     }
                   >
                     <td className="py-2 px-3">{row.sno}</td>
@@ -390,26 +507,30 @@ export const GstInvoiceModal: React.FC<GstInvoiceModalProps> = ({
                     {formatINRDecimal(taxableValue)}
                   </td>
                 </tr>
-                <tr>
-                  <td className="py-2 px-3" />
-                  <td className="py-2 px-3 text-slate-700">
-                    CGST @ 2.5% (Central Goods & Services Tax)
-                  </td>
-                  <td className="py-2 px-3" />
-                  <td className="py-2 px-3.5 text-right font-mono text-slate-800">
-                    {formatINRDecimal(cgst)}
-                  </td>
-                </tr>
-                <tr>
-                  <td className="py-2 px-3" />
-                  <td className="py-2 px-3 text-slate-700">
-                    SGST @ 2.5% (State Goods & Services Tax)
-                  </td>
-                  <td className="py-2 px-3" />
-                  <td className="py-2 px-3.5 text-right font-mono text-slate-800">
-                    {formatINRDecimal(sgst)}
-                  </td>
-                </tr>
+                {gstTotal > 0 && (
+                  <>
+                    <tr>
+                      <td className="py-2 px-3" />
+                      <td className="py-2 px-3 text-slate-700">
+                        CGST @ 2.5% (Central Goods &amp; Services Tax)
+                      </td>
+                      <td className="py-2 px-3" />
+                      <td className="py-2 px-3.5 text-right font-mono text-slate-800">
+                        {formatINRDecimal(cgst)}
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="py-2 px-3" />
+                      <td className="py-2 px-3 text-slate-700">
+                        SGST @ 2.5% (State Goods &amp; Services Tax)
+                      </td>
+                      <td className="py-2 px-3" />
+                      <td className="py-2 px-3.5 text-right font-mono text-slate-800">
+                        {formatINRDecimal(sgst)}
+                      </td>
+                    </tr>
+                  </>
+                )}
                 <tr className="bg-blue-50/70 font-extrabold text-slate-900">
                   <td className="py-2.5 px-3" />
                   <td className="py-2.5 px-3 text-xs sm:text-sm">
@@ -423,7 +544,8 @@ export const GstInvoiceModal: React.FC<GstInvoiceModalProps> = ({
                 <tr className="bg-emerald-50/90 text-emerald-800 font-extrabold">
                   <td className="py-2.5 px-3" />
                   <td className="py-2.5 px-3">
-                    Amount Settled (UPI / Cash / Online)
+                    Amount Settled (
+                    {booking.paymentSettlementMode || 'UPI / Cash / Online'})
                   </td>
                   <td className="py-2.5 px-3" />
                   <td className="py-2.5 px-3.5 text-right font-mono">

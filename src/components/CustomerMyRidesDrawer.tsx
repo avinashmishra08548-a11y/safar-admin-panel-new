@@ -28,6 +28,8 @@ interface CustomerMyRidesDrawerProps {
   booking: Booking;
   onClose: () => void;
   onOpenAssignDriver: (booking: Booking) => void;
+  onOpenPickupOtp?: (booking: Booking) => void;
+  onOpenCompleteBilling?: (booking: Booking) => void;
   onMarkCompleted: (
     booking: Booking,
     finalTaxes?: { tollTax: number; stateTax: number }
@@ -39,6 +41,8 @@ export const CustomerMyRidesDrawer: React.FC<CustomerMyRidesDrawerProps> = ({
   booking,
   onClose,
   onOpenAssignDriver,
+  onOpenPickupOtp,
+  onOpenCompleteBilling,
   onMarkCompleted,
   onOpenInvoice,
 }) => {
@@ -279,16 +283,26 @@ export const CustomerMyRidesDrawer: React.FC<CustomerMyRidesDrawerProps> = ({
               </div>
             </div>
 
-            {/* Itemized Fare Box (Base Cab Fare, Driver Allowance, Toll, State Tax, Total, Balance) */}
+            {/* Itemized Fare Box (Base Cab Fare, Extra KM, Driver Allowance, Toll, State Tax, Total, Balance) */}
             <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2 text-xs">
               <div className="flex items-center justify-between">
                 <span className="text-slate-600 dark:text-slate-400 font-bold">
-                  Base Cab Fare ({booking.distanceKm} KM):
+                  Base Cab Fare ({booking.bookedDistanceKm || booking.distanceKm} KM):
                 </span>
                 <span className="font-mono font-extrabold text-slate-900 dark:text-white">
                   {formatINR(booking.baseFare)}
                 </span>
               </div>
+              {Number(booking.extraKm || 0) > 0 && Number(booking.extraKmCharge || 0) > 0 && (
+                <div className="flex items-center justify-between text-[#2463EB] dark:text-blue-400">
+                  <span className="font-bold">
+                    Extra KM ({booking.extraKm} KM × ₹{booking.extraKmRate || booking.perKmRate}/KM):
+                  </span>
+                  <span className="font-mono font-extrabold">
+                    + {formatINR(booking.extraKmCharge || 0)}
+                  </span>
+                </div>
+              )}
               <div className="flex items-center justify-between">
                 <span className="text-slate-600 dark:text-slate-400 font-bold">
                   Driver Allowance ({booking.tripDays}{' '}
@@ -460,29 +474,53 @@ export const CustomerMyRidesDrawer: React.FC<CustomerMyRidesDrawerProps> = ({
                     </span>
                   </div>
                   {booking.status !== ('Cancelled' as BookingStatus) && (
-                    <button
-                      type="button"
-                      disabled={completing}
-                      onClick={async () => {
-                        setCompleting(true);
-                        try {
-                          await onMarkCompleted(booking, {
-                            tollTax: cleanToll,
-                            stateTax: cleanState,
-                          });
-                        } finally {
-                          setCompleting(false);
-                        }
-                      }}
-                      className="w-full py-2.5 px-3 bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold rounded-xl transition-colors flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
-                    >
-                      <CheckCircle2 className="w-4 h-4" />
-                      <span>
-                        {completing
-                          ? 'Updating Supabase...'
-                          : `Mark Completed (Total ${formatINR(updatedTotalFare)}) & Unlock GST Invoice`}
-                      </span>
-                    </button>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {booking.status !== 'Active' && onOpenPickupOtp && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenPickupOtp(booking)}
+                          className="w-full py-2.5 px-3 bg-[#2463EB] hover:bg-blue-700 text-white text-xs font-extrabold rounded-xl transition-colors flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
+                        >
+                          <KeyRound className="w-4 h-4" />
+                          <span>Verify Pickup OTP</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={completing}
+                        onClick={async () => {
+                          if (onOpenCompleteBilling) {
+                            onOpenCompleteBilling({
+                              ...booking,
+                              tollTax: cleanToll,
+                              stateTax: cleanState,
+                            });
+                            return;
+                          }
+                          setCompleting(true);
+                          try {
+                            await onMarkCompleted(booking, {
+                              tollTax: cleanToll,
+                              stateTax: cleanState,
+                            });
+                          } finally {
+                            setCompleting(false);
+                          }
+                        }}
+                        className={`w-full py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold rounded-xl transition-colors flex items-center justify-center gap-1.5 cursor-pointer shadow-xs ${
+                          booking.status === 'Active' || !onOpenPickupOtp
+                            ? 'sm:col-span-2'
+                            : ''
+                        }`}
+                      >
+                        <CheckCircle2 className="w-4 h-4" />
+                        <span>
+                          {completing
+                            ? 'Updating Supabase...'
+                            : 'Complete Ride & Final Bill'}
+                        </span>
+                      </button>
+                    </div>
                   )}
                 </div>
               )}

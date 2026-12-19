@@ -730,6 +730,12 @@ export function bookingToStandardBillDraft(b: Booking): CustomBillDraft {
     driverName: b.driverName || 'Assigned Chauffeur',
     driverPhone: b.driverPhone || OFFICIAL_HELPLINE,
     distanceKm: b.distanceKm,
+    bookedDistanceKm: b.bookedDistanceKm || b.distanceKm,
+    extraKm: b.extraKm || 0,
+    extraKmRate: b.extraKmRate || b.perKmRate,
+    extraKmCharge: b.extraKmCharge || 0,
+    startOdometerKm: b.startOdometerKm,
+    endOdometerKm: b.endOdometerKm,
     tripDays: days,
     perKmRate: b.perKmRate,
     baseFare: b.baseFare,
@@ -737,12 +743,13 @@ export function bookingToStandardBillDraft(b: Booking): CustomBillDraft {
     tollTax: b.tollTax ?? 0,
     stateTax: b.stateTax,
     nightCharges: b.nightCharges,
-    parkingTollExtra: 0,
+    parkingTollExtra: b.parkingCharges || 0,
     marketDiscount: b.marketDiscount,
-    includeGst: true,
+    includeGst: b.gstAmount !== undefined ? b.gstAmount > 0 || b.status !== 'Completed' : true,
     gstPercentage: 5,
     advancePaid: b.advancePaid,
     paymentMode: b.paymentMode,
+    paymentSettlementMode: b.paymentSettlementMode,
     includeMohurStamp: true,
     includeDigitalSign: true,
     authorizedSignatoryName: OFFICIAL_PROPRIETOR,
@@ -762,6 +769,17 @@ export async function generateInvoicePdfDocument(
 
   // Compute itemized fare breakup so each charge is shown transparently on its own row
   const baseCabFare = Math.max(0, Number(draft.baseFare || 0));
+  const extraKmVal = Math.max(0, Number(draft.extraKm || 0));
+  const extraKmRateVal = Math.max(
+    5,
+    Number(draft.extraKmRate || draft.perKmRate || 13)
+  );
+  const extraKmChargeAmt = Math.max(
+    0,
+    Number(
+      draft.extraKmCharge ?? (extraKmVal > 0 ? extraKmVal * extraKmRateVal : 0)
+    )
+  );
   const driverAllowanceAmt = Math.max(0, Number(draft.driverAllowance || 0));
   const highwayTollAmt = Math.max(0, Number(draft.tollTax || 0));
   const statePermitAmt = Math.max(0, Number(draft.stateTax || 0));
@@ -772,6 +790,7 @@ export async function generateInvoicePdfDocument(
   const taxableAmount = Math.max(
     0,
     baseCabFare +
+      extraKmChargeAmt +
       driverAllowanceAmt +
       highwayTollAmt +
       statePermitAmt +
@@ -963,8 +982,12 @@ export async function generateInvoicePdfDocument(
       ? '1 Day (Same Day Return)'
       : `${draft.tripDays} Day(s)`;
 
+  const odoSummary =
+    draft.startOdometerKm && draft.endOdometerKm
+      ? ` · Odo: ${draft.startOdometerKm}->${draft.endOdometerKm}`
+      : '';
   pdf.text(
-    `Total Distance: ${draft.distanceKm} KM   |   Duration: ${durationLabel}`,
+    `Total Distance: ${draft.distanceKm} KM (${durationLabel})${odoSummary}`.slice(0, 50),
     110,
     cardTopY + 31.9
   );
@@ -1053,12 +1076,16 @@ export async function generateInvoicePdfDocument(
 
   let snoCounter = 1;
 
-  // Row 1: Base Cab Hire Charges (Separate from Driver Allowance & Tolls)
+  // Row 1: Base Cab Hire Charges (Separate from Extra KM, Driver Allowance & Tolls)
   const tripModeNote =
     draft.tripType === 'Round Trip Outstation' && Number(draft.tripDays) === 1
       ? `${draft.tripType} • Same Day`
       : draft.tripType;
-  const routeDesc = `Cab Hire / Base Fare (${tripModeNote} — ${draft.distanceKm} KM @ Rs.${draft.perKmRate}/KM)`.slice(
+  const baseKmDisplay =
+    extraKmVal > 0
+      ? draft.bookedDistanceKm || Math.max(1, draft.distanceKm - extraKmVal)
+      : draft.distanceKm;
+  const routeDesc = `Cab Hire / Base Fare (${tripModeNote} — ${baseKmDisplay} KM @ Rs.${draft.perKmRate}/KM)`.slice(
     0,
     70
   );
@@ -1069,6 +1096,17 @@ export async function generateInvoicePdfDocument(
     formatINRDecimal(baseCabFare),
     { boldAmount: true }
   );
+
+  // Optional Row: Extra Distance Charges (auto-calculated Extra KM x Rate)
+  if (extraKmVal > 0 && extraKmChargeAmt > 0) {
+    drawServiceRow(
+      String(snoCounter++),
+      `Extra Distance Charges (${extraKmVal} Extra KM @ Rs.${extraKmRateVal}/KM)`,
+      OFFICIAL_SAC_CODE,
+      formatINRDecimal(extraKmChargeAmt),
+      { boldAmount: true }
+    );
+  }
 
   // Row 2: Chauffeur / Driver Allowance (Bata) — Separate Breakup Row
   drawServiceRow(
@@ -1173,9 +1211,12 @@ export async function generateInvoicePdfDocument(
   );
 
   // Amount Settled (UPI / Cash / Online) — Light Green Bar
+  const settlementLabel = draft.paymentSettlementMode
+    ? `Amount Settled (${draft.paymentSettlementMode})`
+    : 'Amount Settled (UPI / Cash / Online)';
   drawServiceRow(
     '',
-    'Amount Settled (UPI / Cash / Online)',
+    settlementLabel.slice(0, 56),
     '',
     `${formatINRDecimal(settledAmount)} (${
       isPaidInFull ? 'PAID IN FULL' : 'ADVANCE PAID'

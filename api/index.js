@@ -490,22 +490,40 @@ function normalizeAdminEmail(rawEmail) {
 
 function bootstrapOwnerFromEnvIfConfigured() {
   const envUser = (process.env.ADMIN_USERNAME || '').trim().toLowerCase();
-  const envPass = (process.env.ADMIN_INITIAL_PASSWORD || '').replace(/^[\r\n]+|[\r\n]+$/g, '');
+  const envPass = (
+    process.env.ADMIN_INITIAL_PASSWORD ||
+    process.env.ADMIN_PASSWORD ||
+    ''
+  ).replace(/^[\r\n]+|[\r\n]+$/g, '');
   const envEmail = normalizeAdminEmail(
     process.env.ADMIN_EMAIL || (envUser.includes('@') ? envUser : 'owner@safarindiacabs.com')
   );
+  const forceRotation =
+    String(process.env.FORCE_INITIAL_PASSWORD_CHANGE || '').toLowerCase() === 'true';
   if (!envUser || !envPass) return;
 
   const existingOwner = memoryStore.admins.find(
     (a) => a.role === 'OWNER' && a.username.toLowerCase() === envUser
   );
 
-  if (existingOwner && existingOwner.email && !existingOwner.email.includes('@')) {
-    const repaired = normalizeAdminEmail(existingOwner.email);
-    if (repaired.includes('@')) {
-      existingOwner.email = repaired;
-      persistStore();
+  if (existingOwner) {
+    let changed = false;
+    if (existingOwner.email && !existingOwner.email.includes('@')) {
+      const repaired = normalizeAdminEmail(existingOwner.email);
+      if (repaired.includes('@')) {
+        existingOwner.email = repaired;
+        changed = true;
+      }
     }
+    if (
+      !forceRotation &&
+      existingOwner.createdBy === 'env_provisioning' &&
+      existingOwner.mustChangePassword
+    ) {
+      existingOwner.mustChangePassword = false;
+      changed = true;
+    }
+    if (changed) persistStore();
   }
 
   if (!existingOwner && memoryStore.admins.length === 0) {
@@ -516,7 +534,7 @@ function bootstrapOwnerFromEnvIfConfigured() {
       fullName: 'SafarIndiaCabs Owner',
       role: 'OWNER',
       passwordHash: hashPassword(envPass),
-      mustChangePassword: true,
+      mustChangePassword: forceRotation,
       twoFactorEnabled: false,
       active: true,
       createdAt: new Date().toISOString(),
@@ -532,7 +550,7 @@ function bootstrapOwnerFromEnvIfConfigured() {
       recordRef: newOwner.username,
       result: 'SUCCESS',
       ip: '127.0.0.1',
-      details: 'Initial OWNER account provisioned from server environment with forced password change.',
+      details: 'Initial OWNER account provisioned from server environment.',
     });
     persistStore();
   }
@@ -1922,10 +1940,12 @@ const ALLOWED_BOOKING_COLUMNS = new Set([
   'pickup', 'drop', 'pickup_location', 'drop_location', 'pickup_datetime', 'trip_date', 'trip_time',
   'trip_type', 'vehicle_type', 'vehicle_model', 'vehicle_number', 'driver_name', 'driver_phone',
   'total_fare', 'advance_paid', 'remaining_balance', 'balance_due', 'toll_charges', 'state_tax',
-  'base_fare', 'driver_allowance', 'night_charges', 'market_discount', 'gst_amount', 'distance_km',
-  'trip_days', 'per_km_rate', 'payment_mode', 'payment_status', 'status', 'workflow_stage',
-  'booking_source', 'special_instructions', 'internal_notes', 'voucher_code', 'ride_pin',
-  'invoice_number', 'invoice_ready',
+  'base_fare', 'driver_allowance', 'night_charges', 'market_discount', 'gst_amount',
+  'distance_km', 'booked_distance_km', 'extra_km', 'extra_km_rate', 'extra_km_charge',
+  'parking_charges', 'start_odometer_km', 'end_odometer_km', 'trip_days', 'per_km_rate',
+  'payment_mode', 'payment_status', 'payment_settlement_mode', 'status', 'workflow_stage',
+  'booking_source', 'special_instructions', 'internal_notes', 'notes', 'voucher_code', 'ride_pin',
+  'otp_verified', 'otp_verified_at', 'completed_at', 'invoice_number', 'invoice_ready',
 ]);
 
 function filterAllowedBookingCols(source, existingRowKeys) {

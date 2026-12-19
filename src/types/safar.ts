@@ -69,17 +69,23 @@ export interface Booking {
   sameDayReturn?: boolean;
   vehicleCategory: VehicleCategory;
   distanceKm: number;
+  bookedDistanceKm?: number;
+  extraKm?: number;
+  extraKmRate?: number;
+  extraKmCharge?: number;
   tripDays: number;
   perKmRate: number;
   baseFare: number;
   driverAllowance: number;
   tollTax?: number;
   stateTax: number;
+  parkingCharges?: number;
   nightCharges: number;
   marketDiscount: number;
   gstAmount: number;
   totalFare: number;
   paymentMode: PaymentMode;
+  paymentSettlementMode?: string;
   advancePaid: number;
   balanceAmount: number;
   status: BookingStatus;
@@ -96,6 +102,11 @@ export interface Booking {
   vehicleModel: string;
   invoiceNumber: string;
   invoiceReady: boolean;
+  startOdometerKm?: number;
+  endOdometerKm?: number;
+  pickupOtpVerified?: boolean;
+  pickupOtpVerifiedAt?: string;
+  completedAt?: string;
   createdBy: string;
   createdAt?: Timestamp | string | null;
   updatedAt?: Timestamp | string | null;
@@ -335,6 +346,12 @@ export interface CustomBillDraft {
   driverName: string;
   driverPhone: string;
   distanceKm: number;
+  bookedDistanceKm?: number;
+  extraKm?: number;
+  extraKmRate?: number;
+  extraKmCharge?: number;
+  startOdometerKm?: number;
+  endOdometerKm?: number;
   tripDays: number;
   perKmRate: number;
   baseFare: number;
@@ -348,6 +365,7 @@ export interface CustomBillDraft {
   gstPercentage: number;
   advancePaid: number;
   paymentMode: PaymentMode;
+  paymentSettlementMode?: string;
   includeMohurStamp: boolean;
   includeDigitalSign: boolean;
   authorizedSignatoryName: string;
@@ -1414,6 +1432,70 @@ export function normalizeIncomingBooking(
     vehicleCategory
   );
 
+  const extraKm = Math.max(
+    0,
+    Number(raw.extra_km ?? raw.extraKm ?? 0)
+  );
+  const extraKmRate = Math.max(
+    5,
+    Number(raw.extra_km_rate ?? raw.extraKmRate ?? perKmRate)
+  );
+  const extraKmCharge = Math.max(
+    0,
+    Number(
+      raw.extra_km_charge ??
+        raw.extraKmCharge ??
+        (extraKm > 0 ? Math.round(extraKm * extraKmRate) : 0)
+    )
+  );
+  const bookedDistanceKm = Math.max(
+    1,
+    Number(
+      raw.booked_distance_km ??
+        raw.bookedDistanceKm ??
+        (extraKm > 0 && distanceKm > extraKm ? distanceKm - extraKm : distanceKm)
+    )
+  );
+  const parkingCharges = Math.max(
+    0,
+    Number(raw.parking_charges ?? raw.parkingCharges ?? 0)
+  );
+  const startOdometerKm =
+    raw.start_odometer_km !== undefined && raw.start_odometer_km !== null && Number(raw.start_odometer_km) > 0
+      ? Number(raw.start_odometer_km)
+      : raw.startOdometerKm !== undefined && Number(raw.startOdometerKm) > 0
+        ? Number(raw.startOdometerKm)
+        : undefined;
+  const endOdometerKm =
+    raw.end_odometer_km !== undefined && raw.end_odometer_km !== null && Number(raw.end_odometer_km) > 0
+      ? Number(raw.end_odometer_km)
+      : raw.endOdometerKm !== undefined && Number(raw.endOdometerKm) > 0
+        ? Number(raw.endOdometerKm)
+        : undefined;
+  const pickupOtpVerified = Boolean(
+    raw.otp_verified ??
+      raw.pickupOtpVerified ??
+      (status === 'Active' || status === 'Completed')
+  );
+  const pickupOtpVerifiedAt =
+    typeof raw.otp_verified_at === 'string'
+      ? raw.otp_verified_at
+      : typeof raw.pickupOtpVerifiedAt === 'string'
+        ? raw.pickupOtpVerifiedAt
+        : undefined;
+  const completedAt =
+    typeof raw.completed_at === 'string'
+      ? raw.completed_at
+      : typeof raw.completedAt === 'string'
+        ? raw.completedAt
+        : undefined;
+  const paymentSettlementMode =
+    typeof raw.payment_settlement_mode === 'string'
+      ? raw.payment_settlement_mode
+      : typeof raw.paymentSettlementMode === 'string'
+        ? raw.paymentSettlementMode
+        : undefined;
+
   const normalized: Booking = {
     bookingId,
     customerName,
@@ -1428,17 +1510,23 @@ export function normalizeIncomingBooking(
     sameDayReturn,
     vehicleCategory,
     distanceKm,
+    bookedDistanceKm,
+    extraKm,
+    extraKmRate,
+    extraKmCharge,
     tripDays,
     perKmRate,
     baseFare,
     driverAllowance,
     tollTax,
     stateTax,
+    parkingCharges,
     nightCharges,
     marketDiscount,
     gstAmount,
     totalFare,
     paymentMode,
+    paymentSettlementMode,
     advancePaid,
     balanceAmount,
     status,
@@ -1448,7 +1536,7 @@ export function normalizeIncomingBooking(
       (status === 'Completed'
         ? 'Trip Completed'
         : status === 'Active'
-          ? 'Driver Reached Pickup'
+          ? 'Trip Started'
           : status === 'Driver Allotted'
             ? 'Driver Assigned'
             : status === 'Confirmed'
@@ -1480,6 +1568,11 @@ export function normalizeIncomingBooking(
     invoiceReady: Boolean(
       raw.invoice_ready ?? raw.invoiceReady ?? status === 'Completed'
     ),
+    startOdometerKm,
+    endOdometerKm,
+    pickupOtpVerified,
+    pickupOtpVerifiedAt,
+    completedAt,
     createdBy: String(raw.createdBy || raw.userId || 'supabase_live'),
     createdAt: createdAtVal,
     updatedAt: (raw.updatedAt as Timestamp | string) || createdAtVal,
@@ -1502,13 +1595,15 @@ export function normalizeIncomingBooking(
       rawStatusOriginal ||
         (status === 'Driver Allotted'
           ? 'DRIVER_ASSIGNED'
-          : status === 'Completed'
-            ? 'COMPLETED'
-            : status === 'Confirmed'
-              ? 'CONFIRMED'
-              : status === 'Cancelled'
-                ? 'CANCELLED'
-                : 'PENDING')
+          : status === 'Active'
+            ? 'PICKUP_READY'
+            : status === 'Completed'
+              ? 'COMPLETED'
+              : status === 'Confirmed'
+                ? 'CONFIRMED'
+                : status === 'Cancelled'
+                  ? 'CANCELLED'
+                  : 'PENDING')
     ).trim(),
     rawSupabaseRow: { ...raw },
   };

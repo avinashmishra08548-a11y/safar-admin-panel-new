@@ -503,7 +503,7 @@ export async function persistBookingToSupabase(
       : normalizeBookingIdInput(bookingInput.bookingId) ||
         generateUniqueBookingId(existingBookings.map((b) => b.bookingId));
 
-  // Preserve exact status including PENDING / UNPAID — never silently coerce PENDING to CONFIRMED
+  // Preserve exact status including PENDING / UNPAID — map Active to PICKUP_READY for Customer App 4-stage stepper
   const dbStatusValue =
     bookingInput.rawStatus && bookingInput.rawStatus.trim().length > 0
       ? bookingInput.rawStatus.trim()
@@ -516,7 +516,7 @@ export async function persistBookingToSupabase(
             : bookingInput.status === 'Cancelled'
               ? 'CANCELLED'
               : bookingInput.status === 'Active'
-                ? 'ACTIVE'
+                ? 'PICKUP_READY'
                 : 'PENDING';
 
   const normalizedBooking: Booking = {
@@ -556,10 +556,42 @@ export async function persistBookingToSupabase(
   );
 
   try {
+    const rawRow = normalizedBooking.rawSupabaseRow || {};
     const rawRowId =
-      normalizedBooking.rawSupabaseRow?.id !== undefined
-        ? (normalizedBooking.rawSupabaseRow.id as string | number)
-        : null;
+      rawRow.id !== undefined ? (rawRow.id as string | number) : null;
+
+    const extraKmVal = Math.max(0, Math.round(normalizedBooking.extraKm || 0));
+    const extraKmRateVal = Math.max(
+      5,
+      Math.round(normalizedBooking.extraKmRate || normalizedBooking.perKmRate || 13)
+    );
+    const extraKmChargeVal = Math.max(
+      0,
+      Math.round(
+        normalizedBooking.extraKmCharge ??
+          (extraKmVal > 0 ? extraKmVal * extraKmRateVal : 0)
+      )
+    );
+    const parkingChargesVal = Math.max(
+      0,
+      Math.round(normalizedBooking.parkingCharges || 0)
+    );
+
+    // If Supabase row doesn't have dedicated extra_km_charge / parking_charges columns,
+    // roll them into base_fare so the Customer App My Rides itemized summary adds up exactly to total_fare.
+    const hasExtraKmCol = Object.prototype.hasOwnProperty.call(
+      rawRow,
+      'extra_km_charge'
+    );
+    const hasParkingCol = Object.prototype.hasOwnProperty.call(
+      rawRow,
+      'parking_charges'
+    );
+    const syncedBaseFare = Math.round(
+      (normalizedBooking.baseFare || 0) +
+        (hasExtraKmCol ? 0 : extraKmChargeVal) +
+        (hasParkingCol ? 0 : parkingChargesVal)
+    );
 
     const updateFields: Record<string, unknown> = {
       customer_name: rowPayload.customer_name,
@@ -579,12 +611,50 @@ export async function persistBookingToSupabase(
       driver_name: rowPayload.driver_name,
       driver_phone: rowPayload.driver_phone,
       vehicle_number: rowPayload.vehicle_number,
+      distance_km: Math.max(1, Math.round(normalizedBooking.distanceKm || 1)),
+      booked_distance_km: Math.max(
+        1,
+        Math.round(
+          normalizedBooking.bookedDistanceKm || normalizedBooking.distanceKm || 1
+        )
+      ),
+      extra_km: extraKmVal,
+      extra_km_rate: extraKmRateVal,
+      extra_km_charge: extraKmChargeVal,
+      base_fare: syncedBaseFare,
+      driver_allowance: Math.max(
+        0,
+        Math.round(normalizedBooking.driverAllowance || 0)
+      ),
+      night_charges: Math.max(
+        0,
+        Math.round(normalizedBooking.nightCharges || 0)
+      ),
+      market_discount: Math.max(
+        0,
+        Math.round(normalizedBooking.marketDiscount || 0)
+      ),
+      parking_charges: parkingChargesVal,
+      gst_amount: Math.max(0, Math.round(normalizedBooking.gstAmount || 0)),
       total_fare: rowPayload.total_fare,
       advance_paid: rowPayload.advance_paid,
       remaining_balance: rowPayload.remaining_balance,
       balance_due: rowPayload.remaining_balance,
       toll_charges: rowPayload.toll_charges,
       state_tax: rowPayload.state_tax,
+      payment_mode: normalizedBooking.paymentMode,
+      payment_settlement_mode: normalizedBooking.paymentSettlementMode || '',
+      invoice_number: normalizedBooking.invoiceNumber || '',
+      invoice_ready: Boolean(normalizedBooking.invoiceReady),
+      workflow_stage: normalizedBooking.workflowStage || '',
+      ride_pin: normalizedBooking.ridePin || '',
+      otp_verified: Boolean(normalizedBooking.pickupOtpVerified),
+      otp_verified_at: normalizedBooking.pickupOtpVerifiedAt || null,
+      start_odometer_km: normalizedBooking.startOdometerKm ?? null,
+      end_odometer_km: normalizedBooking.endOdometerKm ?? null,
+      completed_at: normalizedBooking.completedAt || null,
+      internal_notes: normalizedBooking.internalNotes || '',
+      notes: normalizedBooking.specialInstructions || '',
       status: dbStatusValue,
     };
 

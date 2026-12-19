@@ -235,16 +235,23 @@ function normalizeAdminEmail(rawEmail: string): string {
 }
 
 /**
- * Provision initial OWNER from environment variables if configured (`ADMIN_USERNAME` + `ADMIN_INITIAL_PASSWORD`).
- * Never stores plain-text password; hashes via scrypt and enforces `mustChangePassword = true`.
+ * Provision initial OWNER from environment variables if configured (`ADMIN_USERNAME` + `ADMIN_INITIAL_PASSWORD` / `ADMIN_PASSWORD`).
+ * Never stores plain-text password; hashes via scrypt.
+ * Does NOT trap the Owner in a repeated password-change loop on serverless cold starts unless `FORCE_INITIAL_PASSWORD_CHANGE=true`.
  */
 export function bootstrapOwnerFromEnvIfConfigured(): void {
   const envUser = (process.env.ADMIN_USERNAME || '').trim().toLowerCase();
-  const envPass = (process.env.ADMIN_INITIAL_PASSWORD || '').replace(/^[\r\n]+|[\r\n]+$/g, '');
+  const envPass = (
+    process.env.ADMIN_INITIAL_PASSWORD ||
+    process.env.ADMIN_PASSWORD ||
+    ''
+  ).replace(/^[\r\n]+|[\r\n]+$/g, '');
   const envEmail = normalizeAdminEmail(
     process.env.ADMIN_EMAIL ||
       (envUser.includes('@') ? envUser : 'owner@safarindiacabs.com')
   );
+  const forceRotation =
+    String(process.env.FORCE_INITIAL_PASSWORD_CHANGE || '').toLowerCase() === 'true';
 
   if (!envUser || !envPass) {
     return;
@@ -254,11 +261,25 @@ export function bootstrapOwnerFromEnvIfConfigured(): void {
     (a) => a.role === 'OWNER' && a.username.toLowerCase() === envUser
   );
 
-  // Repair malformed env-provisioned email (e.g. missing '@' before gmail.com) without touching password
-  if (existingOwner && existingOwner.email && !existingOwner.email.includes('@')) {
-    const repaired = normalizeAdminEmail(existingOwner.email);
-    if (repaired.includes('@')) {
-      existingOwner.email = repaired;
+  // Repair malformed env-provisioned email & clear stuck initial-password loop on existing env owner
+  if (existingOwner) {
+    let changed = false;
+    if (existingOwner.email && !existingOwner.email.includes('@')) {
+      const repaired = normalizeAdminEmail(existingOwner.email);
+      if (repaired.includes('@')) {
+        existingOwner.email = repaired;
+        changed = true;
+      }
+    }
+    if (
+      !forceRotation &&
+      existingOwner.createdBy === 'env_provisioning' &&
+      existingOwner.mustChangePassword
+    ) {
+      existingOwner.mustChangePassword = false;
+      changed = true;
+    }
+    if (changed) {
       persistStore();
     }
   }
@@ -271,7 +292,7 @@ export function bootstrapOwnerFromEnvIfConfigured(): void {
       fullName: 'SafarIndiaCabs Owner',
       role: 'OWNER',
       passwordHash: hashPassword(envPass),
-      mustChangePassword: true,
+      mustChangePassword: forceRotation,
       twoFactorEnabled: false,
       active: true,
       createdAt: new Date().toISOString(),
@@ -287,7 +308,7 @@ export function bootstrapOwnerFromEnvIfConfigured(): void {
       recordRef: newOwner.username,
       result: 'SUCCESS',
       ip: '127.0.0.1',
-      details: 'Initial OWNER account provisioned from server environment with forced password change.',
+      details: 'Initial OWNER account provisioned from server environment.',
     });
     persistStore();
   }
